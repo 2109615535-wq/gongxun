@@ -269,6 +269,27 @@ class SimpleProtocolTests(unittest.TestCase):
                                 "blue_material_zone", True, True)
         self.observation = SimpleObservation("upper", 1, 10, "ok", (self.obj,))
 
+    def send_packets(self, rows, age, *, version, lower_delay=0.):
+        class State:
+            def snapshot(inner):
+                return dict(cameras={role: dict(status="OK", sequence=1, age_ms=age, detections=rows)
+                                     for role in ("upper", "lower")})
+
+        link = ControllerLink(State(), "unused", f"vision_simple_v{version}")
+        packets = []
+
+        class Port:
+            def write(inner, data):
+                packets.append(data)
+                if len(packets) == 2:
+                    link.stop.set()
+                return len(data)
+
+        with patch("rescue_vision.dashboard.time.monotonic", side_effect=[0., 0., lower_delay]):
+            link.send_simple(Port())
+        self.assertEqual(len(packets), 2)
+        return packets
+
     def test_all_coordinates_and_flags_roundtrip_and_legacy_layout_is_preserved(self):
         self.assertEqual(decode(encode(self.observation, version=3)), self.observation)
         for version in (1, 2):
@@ -338,25 +359,9 @@ class SimpleProtocolTests(unittest.TestCase):
         hazard = dict(name="hazard", position_mm=position, position_valid=True, in_safety_zone=True)
         rows = [protected, outside, hazard]
 
-        class State:
-            def snapshot(inner):
-                return dict(cameras={role: dict(status="OK", sequence=1, age_ms=10, detections=rows)
-                                     for role in ("upper", "lower")})
-
         for version in (1, 2, 3, 4):
             with self.subTest(version=version):
-                link = ControllerLink(State(), "unused", f"vision_simple_v{version}")
-                packets = []
-
-                class Port:
-                    def write(inner, data):
-                        packets.append(data)
-                        if len(packets) == 2:
-                            link.stop.set()
-                        return len(data)
-
-                link.send_simple(Port())
-                self.assertEqual(len(packets), 2)
+                packets = self.send_packets(rows, 10, version=version)
                 self.assertTrue(all(packet.startswith(f"RV{version},".encode("ascii")) for packet in packets))
                 upper, lower = map(decode, packets)
                 block, other, danger = lower.objects
@@ -373,29 +378,69 @@ class SimpleProtocolTests(unittest.TestCase):
                    position_valid=True, zone_entry=dict(zone_kind="blue_material_zone", result_valid=True,
                                                         object_inside=True))
 
-        class State:
-            def snapshot(inner):
-                return dict(cameras={role: dict(status="OK", sequence=1, age_ms=10, detections=[row])
-                                     for role in ("upper", "lower")})
-
-        link = ControllerLink(State(), "unused", "vision_simple_v3")
-        packets = []
-
-        class Port:
-            def write(inner, data):
-                packets.append(data)
-                if len(packets) == 2:
-                    link.stop.set()
-                return len(data)
-
-        with patch("rescue_vision.dashboard.time.monotonic", side_effect=[10., 10., 10.151]):
-            link.send_simple(Port())
-        upper, lower = map(decode, packets)
+        upper, lower = map(decode, self.send_packets([row], 10, version=3, lower_delay=.151))
         self.assertTrue(upper.objects[0].object_inside)
-        self.assertGreaterEqual(lower.age_ms, 161)
+        self.assertEqual(lower.age_ms, 161)
         self.assertFalse(lower.objects[0].distance_valid)
         self.assertFalse(lower.objects[0].inside_valid)
         self.assertFalse(lower.objects[0].object_inside)
+
+    def test_rv4_sender_reports_positions_and_class_only_targets_until_300_ms(self):
+        targets = (
+            ("normal_material", "green"), ("casualty", "orange"), ("hazard", "blue"), ("core_material", "black"),
+            ("red_material_zone", "red_material_zone"), ("blue_material_zone", "blue_material_zone"),
+            ("red_casualty_zone", "red_casualty_zone"), ("blue_casualty_zone", "blue_casualty_zone"),
+        )
+        position = dict(x_right=-300., y_forward=400., ground_range=500.)
+        rows = [dict(name=name, position_mm=position, position_valid=True) for name, _ in targets]
+        rows[0]["zone_entry"] = dict(zone_kind="blue_material_zone", result_valid=True, object_inside=True)
+        rows[3].update(position_mm=None, display_position_mm=position, position_valid=False)
+        rows.extend((
+            dict(name="normal_material"),
+            dict(name="blue_material_zone", position_mm=dict(position, ground_range=None), position_valid=True),
+            dict(name="red_casualty_zone", position_mm=dict(position, x_right=None), position_valid=True),
+        ))
+        kinds = [kind for _, kind in targets] + ["green", "blue_material_zone", "red_casualty_zone"]
+
+        for age in (149, 150, 235, 299, 300):
+            packets = self.send_packets(rows, age, version=4)
+            for role, packet in zip(("upper", "lower"), packets):
+                with self.subTest(age=age, role=role):
+                    self.assertTrue(packet.startswith(b"RV4,"))
+                    observation = decode(packet)
+                    self.assertEqual((observation.source, observation.age_ms), (role, age))
+                    if age == 300:
+                        self.assertEqual((observation.status, observation.objects), ("stale", ()))
+                        continue
+                    self.assertEqual(observation.status, "ok")
+                    self.assertEqual([obj.kind for obj in observation.objects], kinds)
+                    for obj in observation.objects[:len(targets)]:
+                        self.assertTrue(obj.distance_valid, obj.kind)
+                        self.assertEqual((obj.distance_mm, obj.x_mm, obj.y_mm, obj.angle), (500, -300, 400, -36.87))
+                    for obj in observation.objects[len(targets):]:
+                        self.assertFalse(obj.distance_valid, obj.kind)
+                        self.assertEqual((obj.distance_mm, obj.x_mm, obj.y_mm, obj.angle), (-1, None, None, None))
+                    entry = observation.objects[0]
+                    self.assertEqual((entry.inside_valid, entry.object_inside), (age < 150, age < 150))
+
+    def test_rv4_lower_serial_wait_crosses_entry_and_frame_deadlines(self):
+        row = dict(name="normal_material", position_mm=dict(x_right=-300., y_forward=400., ground_range=500.),
+                   position_valid=True, zone_entry=dict(zone_kind="blue_material_zone", result_valid=True,
+                                                        object_inside=True))
+        for age in (149, 299):
+            with self.subTest(age=age):
+                upper, lower = map(decode, self.send_packets([row], age, version=4, lower_delay=.001))
+                self.assertEqual((upper.age_ms, lower.age_ms), (age, age + 1))
+                self.assertTrue(upper.objects[0].distance_valid)
+                if age == 299:
+                    self.assertEqual((lower.status, lower.objects), ("stale", ()))
+                    continue
+                self.assertTrue(upper.objects[0].object_inside)
+                self.assertEqual(lower.status, "ok")
+                obj, = lower.objects
+                self.assertTrue(obj.distance_valid)
+                self.assertFalse(obj.inside_valid)
+                self.assertFalse(obj.object_inside)
 
 
 if __name__ == "__main__":

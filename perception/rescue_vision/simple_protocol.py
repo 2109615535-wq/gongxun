@@ -48,7 +48,7 @@ class SimpleObject:
     # 等号后是默认值，因此 SimpleObject("black") 也能创建一个距离未知的物体。
     kind: str  # 线上类别名，例如 green。
     distance_mm: int = -1  # 地面径向距离，单位毫米，-1表示无法提供距离。
-    distance_valid: bool = False  # True 表示本帧的位置和方位可用，且结果新鲜。
+    distance_valid: bool = False  # True 表示本帧的位置和方位可用。
     in_roi: bool = False  # True表示位于下视夹爪核验区域，夹持成功需另外判断。
     angle: float | None = None  # 地面方位角（度），右正左负，None表示无法提供。
     x_mm: int | None = None  # RV3：向右为正，未知为NA。
@@ -238,7 +238,7 @@ def decode(packet):
     return result
 
 
-def observations_from_snapshot(snapshot):
+def observations_from_snapshot(snapshot, *, version=2):
     """从视觉状态快照中取出上下视结果，返回两条准备发送的观测。
 
     snapshot是DashboardState.snapshot()返回的字典，其中保存两路相机的当前状态。
@@ -289,8 +289,12 @@ def observations_from_snapshot(snapshot):
                 coordinates = (round(x), round(y)) if (type(x) in (int, float) and
                     type(y) in (int, float) and math.isfinite(x) and math.isfinite(y) and
                     abs(x) <= 65535 and abs(y) <= 65535) else (None, None)
-                distance_valid = bool(distance_mm >= 0 and angle is not None and coordinates[0] is not None and
-                                      row.get("position_valid", False) and age_ms < 150)
+                distance_valid = distance_mm >= 0 and angle is not None and coordinates[0] is not None
+                if version != 4:
+                    distance_valid = distance_valid and bool(row.get("position_valid", False)) and age_ms < 150
+                elif not distance_valid:
+                    # RV4 的类别观测使用成套的未知位置字段。
+                    distance_mm, angle, coordinates = -1, None, (None, None)
                 entry = row.get("zone_entry", {})
                 inside_valid = bool(entry.get("result_valid", False) and age_ms < 150)
                 objects.append(SimpleObject(CLASS_NAMES[name], distance_mm, distance_valid,

@@ -56,6 +56,17 @@
           ><small id="hazard-state">等待双路新鲜观测</small>
         </article>
       </section>
+      <section class="panel serial-recording-panel" aria-labelledby="serial-recording-title">
+        <div>
+          <h2 id="serial-recording-title">主控串口报文</h2>
+          <p id="serial-recording-status" title="按视觉端串口完整写入计数，主控接收情况以遥测为准">等待串口状态</p>
+        </div>
+        <div class="serial-recording-actions">
+          <button id="serial-recording" type="button" disabled>开始记录串口报文</button>
+          <button id="serial-recording-download" type="button" hidden>下载原始报文</button>
+        </div>
+        <p id="serial-recording-feedback" role="status" hidden></p>
+      </section>
       <section class="camera-grid" aria-label="双摄像头实时画面">
         <article class="camera-card" data-role="upper">
           <div class="camera-heading">

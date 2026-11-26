@@ -164,10 +164,12 @@ class ZoneCoordinatesTests(unittest.TestCase):
         narrow_polygon = [[0., 0.], [350., 0.], [350., 479.], [0., 479.]]
         for changes in (dict(output_max=180.), dict(polygon=narrow_polygon)):
             snapshot = self.snapshot(names=("blue_casualty_zone",), **changes)
-            for observation in observations_from_snapshot({"cameras": snapshot["cameras"]}):
+            for camera in snapshot["cameras"].values():
+                camera["age_ms"] = 235
+            for observation in observations_from_snapshot(snapshot, version=4):
                 with self.subTest(changes=changes, role=observation.source):
                     decoded = decode(encode(observation, version=4))
-                    self.assertEqual(decoded.status, "ok")
+                    self.assertEqual((decoded.age_ms, decoded.status), (235, "ok"))
                     obj, = decoded.objects
                     self.assertEqual((obj.kind, obj.x_mm, obj.y_mm, obj.distance_mm, obj.angle),
                                      ("blue_casualty_zone", 120, 160, 200, 36.87))
@@ -186,7 +188,7 @@ class ZoneCoordinatesTests(unittest.TestCase):
     def test_unprojectable_detection_has_no_valid_distance(self):
         with patch.object(CameraPerception, "project_position_outside_calibration", return_value=None):
             snapshot = self.snapshot(output_max=180.)
-        for observation in observations_from_snapshot(snapshot):
+        for observation in observations_from_snapshot(snapshot, version=4):
             obj, = decode(encode(observation, version=4)).objects
             self.assertEqual(obj.kind, ZONE_NAMES[0])
             self.assertEqual((obj.x_mm, obj.y_mm, obj.distance_mm, obj.angle), (None, None, -1, None))

@@ -3,6 +3,7 @@ import argparse
 from collections import deque
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -11,7 +12,7 @@ from pathlib import Path
 import shutil
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import cv2
 
@@ -21,6 +22,7 @@ from .dataset_recording import DatasetRecorder
 from .dashboard_state import DashboardState
 from .dual import CameraPerception, ROLES, load_camera_calibration, load_dual_config
 from .runtime import LatestFrame
+from .serial_recording import SerialRecorder
 # as给导入函数起别名，encode_simple明确表示这里使用的是简易协议编码器。
 from .simple_protocol import MAX_AGE_MS as SIMPLE_MAX_AGE_MS
 from .simple_protocol import SIMPLE_PROTOCOLS, encode as encode_simple, observations_from_snapshot, without_legacy_pickup
@@ -337,10 +339,11 @@ class ControllerLink:
     state保存双摄共享状态，port是串口名称，protocol决定本次使用的协议。
     初学者先看run()如何连接串口，再看send_simple()如何定时发送。
     """
-    def __init__(self, state, port, protocol):
+    def __init__(self, state, port, protocol, *, serial_recorder=None):
         if protocol not in ("motor_debug_ascii", "rescue_json_v1", "rescue_json_v2", *SIMPLE_PROTOCOLS):
             raise ValueError("Unsupported controller protocol")
         self.state, self.port, self.protocol = state, port, protocol
+        self.serial_recorder = serial_recorder
         # Event作为停止开关，thread让串口收发与相机、网页同时运行。
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True, name="controller-link")
@@ -371,14 +374,17 @@ class ControllerLink:
     def send_simple(self, port):
         """循环执行三步，取得双摄结果、逐路发送、等待0.1秒。"""
         version = int(self.protocol[-1])
+        write = port.write
+        if self.serial_recorder is not None:
+            write = partial(self.serial_recorder.capture_write, write)
         while not self.stop.is_set():
             # 1. 从共享状态取出上视和下视各一条观测。
             snapshot_started = time.monotonic()
-            observations = observations_from_snapshot(self.state.snapshot())
+            observations = observations_from_snapshot(self.state.snapshot(), version=version)
 
             # 2. 每条观测编码成一行，交给串口发送。
             for observation in observations:
-                # 下视等待上视发送的时间也要计入年龄，不能让较长的RV3报文保活旧结果。
+                # 下视等待上视发送的时间也要计入本帧年龄。
                 if observation.age_ms >= 0:
                     age = min(65535, observation.age_ms + math.ceil(max(0., time.monotonic() - snapshot_started) * 1000))
                     objects = observation.objects
@@ -386,13 +392,14 @@ class ControllerLink:
                     if status in ("ok", "empty") and age >= SIMPLE_MAX_AGE_MS:
                         status, objects = "stale", ()
                     elif age >= 150:
-                        objects = tuple(replace(obj, distance_valid=False, inside_valid=False, object_inside=False)
+                        objects = tuple(replace(obj, distance_valid=version == 4 and obj.distance_valid,
+                                                inside_valid=False, object_inside=False)
                                         for obj in objects)
                     observation = replace(observation, age_ms=age, status=status, objects=objects)
                 if version < 4 and observation.objects:
                     observation = without_legacy_pickup(observation)
                 data = encode_simple(observation, version=version)
-                if port.write(data) != len(data):
+                if write(data) != len(data):
                     raise OSError("Incomplete observation write")
 
             # 3. 等待0.1秒再发送下一组，停止程序时可以立刻结束等待。
@@ -473,7 +480,7 @@ class ControllerLink:
         self.thread.join(timeout=2)
 
 
-def make_server(state, host, port, dataset_recorder=None):
+def make_server(state, host, port, dataset_recorder=None, *, serial_recorder=None):
     def upper_recording_frame():
         if state.config["cameras"]["upper"].get("kind", "camera") == "camera":
             return state.raw_image("upper")
@@ -507,10 +514,13 @@ def make_server(state, host, port, dataset_recorder=None):
                 if path == "/api/status":
                     status = state.snapshot()
                     status["dataset_recording"] = dataset_status()
+                    status["serial_recording"] = serial_recorder.snapshot() if serial_recorder else None
                     data = json.dumps(status, ensure_ascii=False, allow_nan=False).encode("utf-8")
                     self.respond(200, data, "application/json; charset=utf-8")
                 elif dataset_recorder is not None and path.startswith("/api/dataset-recording/"):
                     self.send_dataset_video(path.removeprefix("/api/dataset-recording/"))
+                elif serial_recorder is not None and path.startswith("/api/serial-recording/"):
+                    self.send_serial_recording(path.removeprefix("/api/serial-recording/"))
                 elif path in ("/", "/app.js", "/style.css"):
                     filename, content_type = {"/": ("index.html", "text/html; charset=utf-8"),
                                               "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -531,6 +541,36 @@ def make_server(state, host, port, dataset_recorder=None):
                     self.respond(404, b"Not found", "text/plain")
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 pass
+
+        def send_serial_recording(self, recording_id):
+            try:
+                recording, remaining, filename = serial_recorder.open_download(recording_id)
+            except FileNotFoundError:
+                self.respond(404, b"Recording not found", "text/plain")
+                return
+            except OSError:
+                self.respond(500, "读取串口记录失败".encode("utf-8"), "text/plain; charset=utf-8")
+                return
+            with recording:
+                self.connection.settimeout(15)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=us-ascii")
+                self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(filename)}")
+                self.send_header("Content-Length", str(remaining))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                # Limit the response to complete packets even after a partial disk write.
+                while remaining:
+                    try:
+                        data = recording.read(min(64 * 1024, remaining))
+                    except OSError:
+                        data = b""
+                    if not data:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
 
         def send_dataset_video(self, filename):
             # The Windows receiver reaches this loopback endpoint through SSH.
@@ -580,7 +620,8 @@ def make_server(state, host, port, dataset_recorder=None):
             dataset_request = dataset_recorder is not None and self.path in (
                 "/api/dataset-recording", "/api/dataset-recording/saved",
             )
-            if not dataset_request and self.path not in ("/api/debug-task", "/api/gripper-roi"):
+            serial_request = serial_recorder is not None and self.path == "/api/serial-recording"
+            if not (dataset_request or serial_request) and self.path not in ("/api/debug-task", "/api/gripper-roi"):
                 self.respond(404, b"Not found", "text/plain")
                 return
             if self.path == "/api/dataset-recording/saved" and self.client_address[0] != "127.0.0.1":
@@ -598,9 +639,16 @@ def make_server(state, host, port, dataset_recorder=None):
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise ValueError("Invalid body")
-                if dataset_request:
-                    self.set_dataset_status(data)
-                    response = json.dumps(dataset_status(), ensure_ascii=False).encode("utf-8")
+                if dataset_request or serial_request:
+                    if serial_request:
+                        recording = data["recording"]
+                        if type(recording) is not bool:
+                            raise ValueError("Invalid recording state")
+                        status = serial_recorder.start() if recording else serial_recorder.stop()
+                    else:
+                        self.set_dataset_status(data)
+                        status = dataset_status()
+                    response = json.dumps(status, ensure_ascii=False).encode("utf-8")
                     self.respond(200, response, "application/json; charset=utf-8")
                     return
                 if self.path == "/api/gripper-roi":
@@ -611,11 +659,14 @@ def make_server(state, host, port, dataset_recorder=None):
             except PermissionError as exc:
                 self.respond(409, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             except OSError:
-                message = "录像操作失败，请检查磁盘和文件权限" if dataset_request else "配置保存失败，请检查文件权限"
+                if serial_request:
+                    message = "串口记录操作失败，请检查磁盘和文件权限"
+                else:
+                    message = "录像操作失败，请检查磁盘和文件权限" if dataset_request else "配置保存失败，请检查文件权限"
                 self.respond(500, message.encode("utf-8"), "text/plain; charset=utf-8")
             except (ValueError, KeyError, TypeError, TimeoutError):
                 self.close_connection = True
-                message = b"Invalid recording request" if dataset_request else b"Invalid debug task"
+                message = b"Invalid recording request" if dataset_request or serial_request else b"Invalid debug task"
                 self.respond(400, message, "text/plain")
 
         def set_dataset_status(self, data):
@@ -676,8 +727,11 @@ def main(argv=None):
         parser.error("日志文件已存在，请选择新文件")
     state = DashboardState(cfg, config_path=args.config.resolve())
     runtime = DualRuntime(state, args.record) if args.cameras else None
-    server = make_server(state, args.host, args.port, runtime.dataset_recorder if runtime else None)
-    link = ControllerLink(state, args.controller_port, args.controller_protocol) if args.controller_port else None
+    serial_recorder = SerialRecorder() if args.controller_port and args.controller_protocol in SIMPLE_PROTOCOLS else None
+    server = make_server(state, args.host, args.port, runtime.dataset_recorder if runtime else None,
+                         serial_recorder=serial_recorder)
+    link = (ControllerLink(state, args.controller_port, args.controller_protocol, serial_recorder=serial_recorder)
+            if args.controller_port else None)
     timer = None
     try:
         if runtime:
@@ -702,6 +756,8 @@ def main(argv=None):
         if link:
             link.close()
         server.server_close()
+        if serial_recorder:
+            serial_recorder.close()
     return 0
 
 

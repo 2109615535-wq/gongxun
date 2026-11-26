@@ -71,6 +71,10 @@ let taskFormDirty = false;
 let taskSubmitting = false;
 let datasetSubmitting = false;
 let datasetError = "";
+let serialRecordingSubmitting = false;
+let serialRecordingRevision = 0;
+let serialRecordingError = "";
+let serialDownload = null;
 
 function stopStream(role) {
   const image = byId(`${role}-image`);
@@ -228,9 +232,108 @@ async function toggleDataset() {
   }
 }
 
+function renderSerialRecording(connected = true) {
+  const recording = lastState?.serial_recording;
+  const link = lastState?.link;
+  const button = byId("serial-recording");
+  const downloadButton = byId("serial-recording-download");
+  const status = byId("serial-recording-status");
+  const feedback = byId("serial-recording-feedback");
+  const active = Boolean(recording?.recording);
+  const download = serialDownload?.url === recording?.download_url ? serialDownload : null;
+  const downloading = Boolean(serialDownload?.pending);
+
+  button.textContent = active ? "结束并下载" : "开始记录串口报文";
+  button.disabled = !connected || !recording || serialRecordingSubmitting || downloading;
+  downloadButton.hidden = active || !recording?.download_url;
+  downloadButton.disabled = !connected || serialRecordingSubmitting || downloading;
+  downloadButton.textContent = download && !download.pending ? "重新下载" : "下载原始报文";
+
+  const count = `已发送 ${recording?.frames ?? 0} 帧`;
+  let message = "简易视觉串口未启用";
+  if (!connected) message = recording ? `服务连接中断 · 上次${count}` : "服务连接中断";
+  else if (active) message = `正在记录 · ${count}`;
+  else if (recording?.download_url) message = `记录已结束 · ${count}`;
+  else if (recording) message = "等待开始记录";
+  if (status.textContent !== message) status.textContent = message;
+
+  const details = [];
+  const disconnected = connected && recording && link?.status !== "CONNECTED";
+  if (disconnected) {
+    details.push(active ? "串口连接中断，已记录内容保留" : `串口${label(link?.status)}`);
+    if (link?.error) details.push(link.error);
+  }
+  if (recording?.short_writes) details.push(`串口短写 ${recording.short_writes} 次`);
+  if (recording?.write_exceptions) details.push(`串口写入异常 ${recording.write_exceptions} 次`);
+  if (recording?.error) details.push(recording.error);
+  if (serialRecordingError) details.push(serialRecordingError);
+  if (download?.message) details.push(download.message);
+  message = details.join(" · ");
+  feedback.hidden = !message;
+  feedback.classList.toggle("warning", Boolean(
+    disconnected || recording?.write_errors || recording?.error || serialRecordingError || download?.failed
+  ));
+  if (feedback.textContent !== message) feedback.textContent = message;
+}
+
+async function downloadSerialRecording(recording) {
+  if (!recording?.download_url || serialDownload?.pending) return;
+  const download = { url: recording.download_url, pending: true, message: "正在下载报文" };
+  serialDownload = download;
+  renderSerialRecording(!failures);
+  try {
+    const response = await fetch(download.url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = recording.filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download.message = "已向浏览器发起下载";
+  } catch (error) {
+    download.failed = true;
+    download.message = `下载失败 · ${error.message || "请重新下载"}`;
+  } finally {
+    download.pending = false;
+    renderSerialRecording(!failures);
+  }
+}
+
+async function toggleSerialRecording() {
+  const recording = lastState?.serial_recording;
+  if (!recording || serialRecordingSubmitting) return;
+  serialRecordingSubmitting = true;
+  serialRecordingError = "";
+  renderSerialRecording(!failures);
+  let completed;
+  try {
+    const response = await fetch("/api/serial-recording", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ recording: !recording.recording }),
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+    const updated = await response.json();
+    lastState.serial_recording = updated;
+    if (recording.recording && updated.download_url) completed = updated;
+  } catch (error) {
+    serialRecordingError = `记录操作失败 · ${error.message || "请重试"}`;
+  } finally {
+    serialRecordingRevision += 1;
+    serialRecordingSubmitting = false;
+    renderSerialRecording(!failures);
+  }
+  if (completed) await downloadSerialRecording(completed);
+}
+
 function render(state) {
   lastState = state;
   renderDataset(state.dataset_recording);
+  renderSerialRecording();
   for (const role of ["upper", "lower"])
     renderCamera(role, state.cameras[role]);
   const nav = state.navigation;
@@ -303,6 +406,7 @@ function render(state) {
 
 function disconnected() {
   renderDataset(lastState?.dataset_recording, false);
+  renderSerialRecording(false);
   byId("connection-alert").hidden = false;
   byId("service-status").textContent = "服务连接中断";
   byId("service-dot").className = "dot";
@@ -330,13 +434,17 @@ function disconnected() {
 async function poll() {
   if (pollRunning) return;
   pollRunning = true;
+  const recordingRevision = serialRecordingRevision;
   try {
     const response = await fetch("/api/status", {
       cache: "no-store",
       signal: AbortSignal.timeout(1500),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    render(await response.json());
+    const state = await response.json();
+    if (serialRecordingSubmitting || recordingRevision !== serialRecordingRevision)
+      state.serial_recording = lastState?.serial_recording;
+    render(state);
     failures = 0;
     byId("connection-alert").hidden = true;
     byId("service-status").textContent = "视觉服务在线";
@@ -356,6 +464,10 @@ byId("pause").addEventListener("click", () => {
   if (lastState && !failures) render(lastState);
 });
 byId("dataset-recording").addEventListener("click", toggleDataset);
+byId("serial-recording").addEventListener("click", toggleSerialRecording);
+byId("serial-recording-download").addEventListener("click", () => {
+  downloadSerialRecording(lastState?.serial_recording);
+});
 async function applyTask() {
   if (taskSubmitting) return;
   taskFormDirty = true;

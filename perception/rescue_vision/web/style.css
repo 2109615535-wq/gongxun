@@ -443,6 +443,31 @@ h2 {
   justify-content: space-between;
   align-items: center;
 }
+.serial-recording-panel,
+.serial-recording-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.serial-recording-panel {
+  justify-content: space-between;
+  margin-bottom: 24px;
+  padding: 15px 18px;
+}
+.serial-recording-panel p {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+#serial-recording-feedback {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#serial-recording-feedback.warning {
+  color: var(--amber);
+}
 .controller-state {
   display: flex;
   gap: 14px;

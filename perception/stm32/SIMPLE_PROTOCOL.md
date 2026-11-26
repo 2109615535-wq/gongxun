@@ -10,6 +10,8 @@ RV4,source,frame_id,age_ms,status,count[,kind,distance_mm,distance_valid,in_roi,
 
 RV4 每行含 CRC、不含换行最多 1024 字节。实车主控的 RV3/RV4 接收器校验坐标与入仓字段。安全区中心可从现有的径向距离和方位角获取，主控继续检查 `distance_valid`、`angle_valid` 和帧新鲜度。RV1 至 RV3 的目标布局保持原版本。香橙派使用旧版串口协议时，区内普通、核心和伤员物块发送距离 `-1`、方位 `NA`、`distance_valid=0`、`in_roi=0`，RV3 中 X/Y 也为 `NA`，类别及入仓字段仍可读取。区内物块占据下视夹爪 ROI 时，兼容模式同时屏蔽该帧其他可抓取物块的夹爪 ROI 命中。
 
+RV4 的正常观测中，上下视的四类物块及四类安全区只要有可编码的 X、Y、径向距离和方位，就发送 `distance_valid=1`，包括已有算法算出的估算位置。无法提供完整位置时仍发送类别，距离填 `-1`，X、Y 和方位填 `NA`，有效位为 `0`。发送前将等待时间计入 `age_ms`。年龄达到 150 ms 时清除入仓字段 `inside_valid` 和 `object_inside`，达到 300 ms 时正常观测改发 `stale` 空帧。
+
 主控固件支持 RV4 后，视觉服务使用 `--controller-protocol vision_simple_v4` 即可发送新增位。
 
 ## RV3：完整位置与视觉入仓（2026-11-16）
