@@ -19,6 +19,7 @@ add_executable(gongxun1
     "${core_dir}/Src/encoder.c"
     "${core_dir}/Src/faraway.c"
     "${core_dir}/Src/field_map.c"
+    "${core_dir}/Src/first_delivery.c"
     "${core_dir}/Src/hdz601.c"
     "${core_dir}/Src/hui_ku.c"
     "${core_dir}/Src/imu.c"

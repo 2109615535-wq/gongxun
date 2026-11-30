@@ -11,6 +11,9 @@
 #include "field_map.h"
 #include "imu.h"
 #include "hui_ku.h"
+#include "faraway.h"
+#include "first_delivery.h"
+
 
 float x_body;
 float y_body;
@@ -55,23 +58,27 @@ void position_encoder_init(void)
     angle_body = 0.0f;
     (void)imu_init();
     field_map_reset(HAL_GetTick());
+    heading_log_event(HAL_GetTick(), HEADING_RESET);
     if (!imu.ready) field_map_gap();
 }
 
 void position_encoder(void)
 {
     float dis1,dis2,dis3,dis4;
-    float dx,dy,yaw;
+    float dx,dy,yaw = 0;
     float mid_angle;
+    bool heading_valid;
+    const int64_t counts[4] = { encoder_get_count(&encoder1), encoder_get_count(&encoder2),
+                                encoder_get_count(&encoder3), encoder_get_count(&encoder4) };
 
-    motordistance1 = (float)(encoder_get_count(&encoder1) - start_encoder_count1) 
-                    * wheel_diameter * 3.1415926f / 40810.0f;
-    motordistance2 = (float)(encoder_get_count(&encoder2) - start_encoder_count2) 
-                    * wheel_diameter * 3.1415926f / 40810.0f;
-    motordistance3 = (float)(encoder_get_count(&encoder3) - start_encoder_count3) 
-                    * wheel_diameter * 3.1415926f / 40810.0f;
-    motordistance4 = (float)(encoder_get_count(&encoder4) - start_encoder_count4) 
-                    * wheel_diameter * 3.1415926f / 40810.0f;
+    motordistance1 = (float)(counts[0] - start_encoder_count1)
+                    * wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    motordistance2 = (float)(counts[1] - start_encoder_count2)
+                    * wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    motordistance3 = (float)(counts[2] - start_encoder_count3)
+                    * wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    motordistance4 = (float)(counts[3] - start_encoder_count4)
+                    * wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
 
     //此次周期和上次周期每个轮子距离的差值，用来计算角度朝向。
     dis1 = motordistance1 - last_dis1;    last_dis1 = motordistance1;
@@ -79,10 +86,12 @@ void position_encoder(void)
     dis3 = motordistance3 - last_dis3;    last_dis3 = motordistance3;
     dis4 = motordistance4 - last_dis4;    last_dis4 = motordistance4;
 
-    dx = (-dis1 + dis2 - dis3 + dis4) / 4.0f;   dx*= 0.952092f;
-    dy = ( dis1 + dis2 + dis3 + dis4) / 4.0f;   dy*= 1.028666f;
+    dx = (-dis1 + dis2 - dis3 + dis4) / 4.0f;   dx*= ODOM_LATERAL_SCALE;
+    dy = ( dis1 + dis2 + dis3 + dis4) / 4.0f;   dy*= ODOM_FORWARD_SCALE;
 
-    if (!imu_at(encoder1.last_tick, &yaw)) {
+    heading_valid = imu_at(encoder1.last_tick, &yaw);
+    heading_log_sample(encoder1.last_tick, counts, yaw, heading_valid);
+    if (!heading_valid) {
         /* No wheel-yaw fallback. Missing increments cannot be located reliably. */
         field_map_gap();
         return;
@@ -94,8 +103,8 @@ void position_encoder(void)
     }
     mid_angle = field_map.heading_valid ? (angle_body + yaw) / 2.0f : yaw;
 
-    //y_body = ( motordistance1 + motordistance2 + motordistance3 + motordistance4) / 4.0f * 1.028666f;
-    //x_body = (-motordistance1 + motordistance2 - motordistance3 + motordistance4) / 4.0f * 0.952092f;
+    //y_body = ( motordistance1 + motordistance2 + motordistance3 + motordistance4) / 4.0f * ODOM_FORWARD_SCALE;
+    //x_body = (-motordistance1 + motordistance2 - motordistance3 + motordistance4) / 4.0f * ODOM_LATERAL_SCALE;
 
     x_body += dx * cosf(mid_angle) + dy * sinf(mid_angle);
     y_body += -dx * sinf(mid_angle) + dy * cosf(mid_angle);
@@ -111,8 +120,8 @@ void position_encoder(void)
 static void body_move_raw(float vy, float vx, float vtheta)
 {
     float rotation = (wheel_X_length + wheel_Y_length) * 0.5f * vtheta * 3.1415926f / 180.0f;
-    vx /= 0.952092f;
-    vy /= 1.028666f;
+    vx /= ODOM_LATERAL_SCALE;
+    vy /= ODOM_FORWARD_SCALE;
     /* Physical wheel speeds; motor layer preserves the common 90% scale. */
     Motor_SetWheelSpeedCmS(vy-vx-rotation, vy+vx+rotation,
                           vy-vx+rotation, vy+vx-rotation);
@@ -131,8 +140,8 @@ void body_move_cancel(void)
 void body_wheel_applied(float w1, float w2, float w3, float w4)
 {
     /* Inverse kinematics of APPLIED commands, not measured odometry. */
-    body_motion.forward = (w1+w2+w3+w4) * 0.25f * 1.028666f;
-    body_motion.right = (-w1+w2-w3+w4) * 0.25f * 0.952092f;
+    body_motion.forward = (w1+w2+w3+w4) * 0.25f * ODOM_FORWARD_SCALE;
+    body_motion.right = (-w1+w2-w3+w4) * 0.25f * ODOM_LATERAL_SCALE;
     body_motion.turn = (-w1+w2+w3-w4) / (2.0f*(wheel_X_length+wheel_Y_length)) * 180.0f/3.1415926f;
     body_motion.updated_ms = HAL_GetTick();
 }
@@ -161,7 +170,6 @@ float body_brake_distance(void)
     return speed * Motor_StopTime() * 0.5f;
 }
 
-#define TASK_FORWARD_CM_S 50.0f
 #define TASK_STEER_KP 3.5f
 #define TASK_STEER_KI 0.0f
 #define TASK_STEER_KD 5.0f
@@ -520,7 +528,7 @@ uint8_t task_goto_start(float x_cm, float y_cm, float speed_cm_s)
 {
     if (!(x_cm >= 0 && x_cm <= 300 && y_cm >= 0 && y_cm <= 300 &&
           speed_cm_s > 0 && speed_cm_s <= FLT_MAX)) return 0;
-    if ((Key_Read() & KEY_4) || hui_ku_controls()) return 0;
+    if ((Key_Read() & KEY_4) || hui_ku_controls() || first_delivery_controls()) return 0;
     task_cancel_target();
     goto_reset();
     goto_target.x = x_cm; goto_target.y = y_cm; goto_target.speed = speed_cm_s;
@@ -530,7 +538,7 @@ uint8_t task_goto_start(float x_cm, float y_cm, float speed_cm_s)
     task_info.reason = TASK_OK; step = 50;
     return 1;
 }
-static void claw(int16_t angle)
+void task_set_claw(int16_t angle)
 {
     if (servo_angle != angle) { servo_angle = angle; Servo_SetAngle((float)angle, 0); }
     if (angle == 50) {
@@ -555,13 +563,15 @@ static void enter_step(uint8_t next)
 }
 void task_start(void)
 {
+    if (first_delivery_controls()) return;
     if (task_info.held_kind != VISION_NONE) return; /* KEY1 must not drop cargo. */
     if (step != 0 && step != 90 && step != 99 && step != 50 && step != 51 && step != RETURN_DONE) return;
     goto_target.valid = 0; goto_reset();
-    drive_stop(); claw(50); task_info.reason = TASK_OK; enter_step(1);
+    drive_stop(); task_set_claw(50); task_info.reason = TASK_OK; enter_step(1);
 }
 uint8_t task_start_hui_ku(uint8_t source, uint8_t blocked)
 {
+    if (first_delivery_controls()) return HUI_START_BUSY;
     if (blocked == HUI_START_OK &&
         (task_info.held_kind != VISION_NONE ||
          (step != 0 && step != 51 && step != 90 && step != 99 && step != RETURN_DONE)))
@@ -571,7 +581,7 @@ uint8_t task_start_hui_ku(uint8_t source, uint8_t blocked)
 void task_stop(void)
 {
     task_cancel_target();
-    drive_stop(); return_push_active = 0; claw(50); step = 0; goto_target.valid = 0; goto_reset();
+    drive_stop(); return_push_active = 0; task_set_claw(50); step = 0; goto_target.valid = 0; goto_reset();
     task_info.reason = TASK_STOPPED;
     lower_fault = 0;
 }
@@ -582,7 +592,7 @@ void task_emergency_stop(void)
 }
 void task_prepare(void)
 {
-    drive_stop(); claw(50);
+    drive_stop(); task_set_claw(50);
     lower_fault = grip_commanded = 0;
     near_align_state = 0;
     lower_seen = 1; lower_frame = vision.lower.frame_id;
@@ -611,6 +621,10 @@ void task_observe_lower(void)
     uint8_t expected_kind;
     unsigned i, matches = 0, other = 0;
     uint32_t now, observed;
+    if (first_delivery_controls()) {
+        first_delivery_observe_lower();
+        return;
+    }
     if (!picking_up && !checking_grip()) return;
     if (step == RETURN_BACK && !return_reverse_started) return;
     if (!observation_fresh(o)) {
@@ -766,6 +780,17 @@ static void follow_target(float angle, uint32_t frame, float distance_cm,
     steer_state.source = source;
     drive(speed_cm_s, steering_pid(angle, frame));
 }
+
+void task_reset_green_chase(void)
+{
+    near_align_state = 0;
+    (void)steering_set_pid(pid_steer.kp, pid_steer.ki, pid_steer.kd);
+}
+
+void task_follow_green(float angle, uint32_t frame, float distance_cm)
+{
+    follow_target(angle, frame, distance_cm, TASK_DEFAULT_SPEED_CM_S, 1);
+}
 /* A map point becomes a virtual target in the body frame. No vision data is
  * overwritten. Both sources use exactly the same forward + bearing PID. */
 TaskResult task_goto(float x_cm, float y_cm, float speed_cm_s)
@@ -802,7 +827,7 @@ TaskResult task_goto(float x_cm, float y_cm, float speed_cm_s)
 TaskResult task_approach(void)
 {
     if (!select_nearest()) { drive_stop(); return TASK_RUNNING; }
-    follow_target(target_angle, vision.upper.frame_id, target_distance_cm, TASK_FORWARD_CM_S, 1);
+    task_follow_green(target_angle, vision.upper.frame_id, target_distance_cm);
     return TASK_RUNNING;
 }
 TaskResult task_grip(void)
@@ -811,7 +836,7 @@ TaskResult task_grip(void)
     drive_stop();
     if (!grip_commanded) {
         if (pending_kind == VISION_NONE) return TASK_RUNNING;
-        claw(120);
+        task_set_claw(120);
         grip_commanded = 1; grip_since = now;
     }
     return now-grip_since >= 500U ? TASK_DONE : TASK_RUNNING;
@@ -948,6 +973,7 @@ static void task_return_contact(void)
     /* Incorporate the last IMU heading without counting motion during the push. */
     field_map_record(encoder1.last_tick, x_body, y_body, angle_body);
     field_map_correct_pose(field_map.robot.x, return_zone->contact_y, return_zone->yaw);
+    heading_log_event(now, HEADING_POSE_CORRECTION);
     enter_step(RETURN_RELEASE);
 }
 
@@ -1019,6 +1045,7 @@ static void task_return_calibrate_x(void)
     if (task_info.reason == TASK_OK) {
         float dx = return_zone->centre_x - mean;
         field_map_correct_pose(field_map.robot.x + dx, field_map.robot.y, field_map.robot.yaw);
+        heading_log_event(HAL_GetTick(), HEADING_VISION_FIX);
         enter_step(RETURN_CENTER_FACE);
     }
 }
@@ -1029,7 +1056,7 @@ static void task_return_release(void)
     drive_stop();
     if (task_info.held_kind == VISION_GREEN) {
         task_record_release(now);
-        claw(50);
+        task_set_claw(50);
         return_release_tick = now;
     }
     if (now - return_release_tick >= RETURN_RELEASE_MS) {
@@ -1097,6 +1124,7 @@ static uint8_t return_can_run(void)
 
 void move(void)
 {
+    if (first_delivery_controls()) { first_delivery_update(); return; }
     task_observe_targets();
     task_observe_delivery();
     task_observe_lower();

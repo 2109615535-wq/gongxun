@@ -10,9 +10,9 @@
 #define FIELD_START_YAW_DEG 0.0f
 
 /* Vision calibration origin relative to wheel centre: right, forward, clockwise.
- * This map configuration uses the incoming visual XY with zero extrinsics. */
+ * The upper camera is on the centreline, 7.5 cm ahead of the wheel centre. */
 #define FIELD_VISION_X_CM 0.0f
-#define FIELD_VISION_Y_CM 0.0f
+#define FIELD_VISION_Y_CM 7.5f
 #define FIELD_VISION_YAW_DEG 0.0f
 
 typedef struct { uint32_t tick; float x, y, yaw; } FieldPose; /* yaw radians */
@@ -47,12 +47,30 @@ typedef struct {
     uint32_t epoch, revision, unmapped_count;
     uint8_t track_count;
 } FieldMap;
+/* Material positions for route planning. Indices have no identity across frames. */
+#define MATERIAL_SECTOR_MIN_CM 20.0f
+#define MATERIAL_SECTOR_MAX_CM 150.0f
+#define MATERIAL_SECTOR_HALF_DEG 40.0f
+typedef struct {
+    float x, y;
+    uint8_t kind, in_safety_zone;
+    uint32_t track_id;
+} FieldMaterial;
+typedef struct {
+    FieldMaterial points[FIELD_TRACK_CAPACITY];
+    uint32_t frame, captured_ms, dropped;
+    uint8_t count, first_current, observed;
+} FieldMaterialMap;
+extern FieldMaterialMap field_material_map;
 extern FieldMap field_map;
 extern FieldTrack field_tracks[FIELD_TRACK_CAPACITY]; /* Whole-round RAM map. */
+/* Upper-camera ground coordinates to wheel-centred body coordinates, in cm. */
+void field_map_camera_to_body(float right, float forward, float *body_x, float *body_y);
 void field_map_reset(uint32_t now);
 void field_map_correct_pose(float x, float y, float yaw); /* Apply a surveyed field pose, cm/rad. */
 /* Continuous position-only correction: retains odometry samples and tracks. */
 void field_map_translate(float dx, float dy);
+void field_map_forget_material(VisionKind kind, uint32_t track_id, float x, float y, uint32_t picked_tick);
 int field_map_pose_at(uint32_t tick, FieldPose *out);
 float field_map_travel_cm(void);
 void field_map_gap(void); /* Clear interpolation across an unavailable heading. */

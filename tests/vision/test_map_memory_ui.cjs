@@ -136,6 +136,13 @@ if(process.argv.includes('--uart5'))(async()=>{
     emit(2,[30,6],tick-75);emit(2,[30,0],tick-25);
     emit(2,[30,4],tick-10,true); // corrupt payload must never alter the page.
    };
+   let sectorCount=1;
+   window.sectorInfo=()=>emit(5,[...u32(epoch),...pose(2850,695,0),...pose(0,75,0),...u16(0x4f)]);
+   window.sectorSnapshot=n=>{
+     sectorCount=n;
+     emit(6,[...u32(epoch),...u32(rev),...u32(0),trackCount,...Array(34).fill(0),
+       40,20,150,...u32(frame),...u32(tick),...u32(0),1,n,0,...(n?[3,...u16(1450),...u16(1280)]:[])]);
+   };
    window.onlyHeartbeats=()=>{cameraEnabled=false;};
    window.restart=()=>{
     tick=0;seq=0;step=0;reason=0;epoch=1;trackCount=0;rev=0;
@@ -148,7 +155,8 @@ if(process.argv.includes('--uart5'))(async()=>{
       if(text==='GET\n'){
        emit(5,[...u32(epoch),...pose(2850,695,0),...pose(0,0,0),...u16(15)]);
        emit(9,[0,0]);
-      }else if(text==='MAP\n')sync();
+      }else if(text==='MSEC\n')window.sectorSnapshot(sectorCount);
+      else if(text==='MAP\n')sync();
       else if(text.startsWith('HIST,')){
        const match=/^HIST,(\d+),(\d+)\*([0-9A-F]{4})\r\n$/.exec(text);
        if(!match||+match[1]!==epoch||crc16([...text.split('*')[0]].map(ch=>ch.charCodeAt(0)))!==parseInt(match[3],16))throw Error('Invalid history command');
@@ -206,11 +214,22 @@ if(process.argv.includes('--uart5'))(async()=>{
   await page.waitForFunction(()=>!document.querySelector('.live-observation'),null,{timeout:1500});
   assert.equal(await page.locator('#age-value').innerText(),'40 ms');
   assert.equal(await page.locator('.field-target').count(),48);
+  await page.evaluate(()=>sectorInfo());
+  await page.waitForFunction(()=>document.querySelector('#map-sync').textContent.includes('扇形地图 · 1 个物块'));
+  assert.equal(await page.locator('.field-target').count(),1);
+  assert((await page.locator('#field-targets').innerText()).includes('145.0, 128.0'));
+  const sectorDownload=page.waitForEvent('download');
+  await page.locator('#map-export').click();
+  const sectorMap=JSON.parse(fs.readFileSync(await (await sectorDownload).path(),'utf8'));
+  assert.equal(sectorMap.records.length,1);assert.equal(sectorMap.sector.outer_cm,150);assert.equal(sectorMap.sector.half_deg,40);
+  await page.evaluate(()=>sectorSnapshot(0));
+  await page.waitForFunction(()=>document.querySelector('#map-sync').textContent.includes('扇形地图 · 0 个物块'));
+  assert.equal(await page.locator('.field-target').count(),0);
   await page.evaluate(()=>restart());
   await page.waitForFunction(()=>document.querySelector('#map-sync').textContent.includes('已同步 0 / 0'),null,{timeout:4000});
   assert.equal(await page.locator('#age-value').innerText(),'—');
   assert.equal(await page.locator('.field-target').count(),0);
   await page.locator('#connect').click();assert.deepEqual(errors,[]);
-  console.log('PASS: UART5 binary browser stream, split and coalesced frames, CRC drop, age and wrap, late events, KEY4 during sync, missing item repair, 48 tracks with 8 histories and JSONL V9, MCU restart');
+  console.log('PASS: UART5 binary browser stream, split and coalesced frames, CRC drop, age and wrap, late events, KEY4 during sync, missing item repair, 48 legacy tracks, sector snapshot replacement and empty map, map export, JSONL V9 and MCU restart');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

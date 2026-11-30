@@ -12,15 +12,18 @@
 #define DEG_RAD (3.14159265358979323846f / 180.0f)
 #define HUI_OBS_MAX_MS 200U
 #define HUI_LOSS_MS 800U
-#define HUI_LOSS_CM 15.0f
 #define HUI_POS_TOL_CM 2.0f
 #define HUI_ANGLE_TOL_DEG 2.0f
+#define HUI_KEY3_POS_TOL_CM 4.0f
+#define HUI_KEY3_ANGLE_TOL_DEG 5.0f
 #define HUI_STOP_CM_S 2.0f
 #define HUI_SETTLE_MS 200U
-#define HUI_MOVE_CM_S 30.0f
-#define HUI_REOBSERVE_DEG 15.0f
+#define HUI_APPROACH_KP 5.0f
+#define HUI_TERMINAL_YAW_KP 5.0f
+#define HUI_SCAN_DEG_S 90.0f
 #define HUI_PENDING_FRAMES 8U
-#define HUI_FIRMWARE_VERSION 2026112304U
+#define HUI_FIRMWARE_VERSION 2026112605U
+
 #define COUNTS_TO_CM (3.14159265358979323846f * wheel_diameter / 40810.0f)
 
 enum {
@@ -32,7 +35,8 @@ enum {
     REASON_OUTLIER, REASON_SILENCE, REASON_LOSS_TIME, REASON_LOSS_TRAVEL,
     REASON_AT_POINT, REASON_SETTLED, REASON_IMU, REASON_HAZARD, REASON_KEY4,
     REASON_BUSY, REASON_NO_POSE, REASON_TURN, REASON_RESET, REASON_OLD,
-    REASON_KEY4_HELD
+    REASON_KEY4_HELD, REASON_SCAN_TIMEOUT, REASON_SCAN_FULL, REASON_ANGLE_WAIT,
+    REASON_SCAN_PROGRESS
 };
 enum { ACTION_STOP, ACTION_PREDICTED, ACTION_CAMERA, ACTION_SEARCH };
 enum { OUTCOME_INTERRUPTED, OUTCOME_COMPLETE, OUTCOME_REJECTED, OUTCOME_FAILED };
@@ -48,6 +52,8 @@ typedef struct {
 typedef struct {
     uint32_t from, to, reason, action, frame, age_ms;
     float dx, dy, bearing, loss_cm;
+    uint32_t terminal_lost_ms;
+    float scan_angle_deg;
 } StepLog;
 typedef struct {
     uint32_t frame, obs_tick;
@@ -66,6 +72,8 @@ typedef struct {
     uint16_t imu_yaw;
     int16_t bearing;
     int16_t forward, right, turn, reserved, applied_forward, applied_right, applied_turn, padding;
+    uint32_t terminal_lost_ms;
+    float scan_angle_deg;
 } NavLog;
 typedef struct {
     uint32_t sample_tick, dt_ms;
@@ -77,16 +85,15 @@ typedef struct {
     uint32_t frame, seen, fixes, rejected, longest_loss_ms, outputs_zero;
     int32_t speed[4];
     float x, y, yaw, dx, dy, bearing, longest_loss_cm;
+    uint32_t terminal_lost_ms;
+    float scan_angle_deg;
 } EndLog;
-typedef char HuiLogSizes[(sizeof(StartLog) == 112 && sizeof(StepLog) == 40 &&
+typedef char HuiLogSizes[(sizeof(StartLog) == 112 && sizeof(StepLog) == 48 &&
                          sizeof(FixLog) == 32 && sizeof(ObsLog) == 36 &&
-                         sizeof(NavLog) == 48 && sizeof(WheelLog) == 32 &&
-                         sizeof(EndLog) == 100) ? 1 : -1];
+                         sizeof(NavLog) == 56 && sizeof(WheelLog) == 32 &&
+                         sizeof(EndLog) == 108) ? 1 : -1];
 
-typedef struct {
-    float zx, zy, gx, gy;
-    VisionKind kind;
-} Zone;
+typedef HuiKuZone Zone;
 
 typedef struct {
     HuiKuStage stage;
@@ -107,11 +114,11 @@ static struct {
     HuiKuStage stage;
     uint32_t epoch, started, settling_at, frame, obs_tick, last_good_tick, good_frame, applied_tick;
     uint32_t seen, fixes, rejected, longest_loss_ms, nav_tick, wheel_tick;
-    uint32_t observed_before, input_frame;
+    uint32_t observed_before, input_frame, terminal_tick, terminal_lost_ms, scan_imu_tick;
     int64_t wheel_count[4];
-    float good_travel, longest_loss_cm, bearing, good_heading, good_angle;
-    uint8_t owns, action, reason, obs_reason, frame_seen, settling, rejected_start, failed;
-    uint8_t input_seen, pending_start, pending_count, terminal_wait;
+    float good_travel, longest_loss_cm, bearing, good_heading, good_angle, scan_yaw, scan_turn;
+    uint8_t owns, embedded, action, reason, obs_reason, frame_seen, settling, rejected_start, has_reference;
+    uint8_t input_seen, pending_start, pending_count, terminal_active, new_reference;
     UpperFrame pending[HUI_PENDING_FRAMES];
     ObsLog missed;
 } run;
@@ -145,6 +152,11 @@ static float goal_y(void) { return run.zone.gy - field_map.robot.y; }
 static float lost_travel(void)
 {
     return fmaxf(0.0f, field_map_travel_cm() - run.good_travel);
+}
+
+static float scan_degrees(void)
+{
+    return fmaxf(0.0f, run.scan_turn / DEG_RAD);
 }
 
 static void remember_loss(uint32_t now)
@@ -186,10 +198,11 @@ static void record_nav(uint32_t now)
 {
     NavLog r;
     memset(&r, 0, sizeof(r));
-    r.frame = run.frame;
+    r.frame = run.new_reference ? run.good_frame : run.frame;
     r.applied_tick = body_motion.updated_ms;
     r.imu_age = imu.ready ? age16(now - imu.tick) : UINT16_MAX;
-    r.obs_age = run.frame_seen ? age16(now - run.obs_tick) : UINT16_MAX;
+    r.obs_age = run.frame_seen ? age16(now - (run.new_reference ? run.last_good_tick : run.obs_tick)) :
+                UINT16_MAX;
     r.stage = (uint8_t)run.stage;
     r.action = run.action;
     r.valid = pose_flags(now);
@@ -208,6 +221,8 @@ static void record_nav(uint32_t now)
     r.applied_forward = scaled(body_motion.forward, 10.0f);
     r.applied_right = scaled(body_motion.right, 10.0f);
     r.applied_turn = scaled(body_motion.turn, 10.0f);
+    r.terminal_lost_ms = run.terminal_lost_ms;
+    r.scan_angle_deg = scan_degrees();
     hui_log_record(LOG_NAV, now, &r, sizeof(r));
     run.nav_tick = now;
 }
@@ -232,21 +247,25 @@ static void record_wheels(uint32_t now)
 static uint8_t change_stage(HuiKuStage stage, uint8_t action, uint8_t reason, uint32_t now)
 {
     StepLog r;
-    if (run.stage == stage && run.action == action && run.reason == reason) return 0;
+    run.action = action;
+    run.reason = reason;
+    if (run.stage == stage) return 0;
     r.from = run.stage;
     r.to = stage;
     r.reason = reason;
     r.action = action;
-    r.frame = run.frame;
-    r.age_ms = run.frame_seen ? now - run.obs_tick : UINT32_MAX;
+    r.frame = run.new_reference ? run.good_frame : run.frame;
+    r.age_ms = run.frame_seen ? now - (run.new_reference ? run.last_good_tick : run.obs_tick) :
+               UINT32_MAX;
     r.dx = goal_x();
     r.dy = goal_y();
     r.bearing = run.bearing;
     r.loss_cm = lost_travel();
+    r.terminal_lost_ms = run.terminal_lost_ms;
+    r.scan_angle_deg = scan_degrees();
     hui_log_record(LOG_STEP, now, &r, sizeof(r));
     run.stage = stage;
-    run.action = action;
-    run.reason = reason;
+    if (run.owns && !run.embedded) step = (uint8_t)stage;
     return 1;
 }
 
@@ -258,20 +277,23 @@ static void record_start(uint8_t source, uint8_t blocked, uint32_t now)
         run.zone.zx, run.zone.zy, run.zone.gx, run.zone.gy,
         field_map.robot.x, field_map.robot.y, angle_deg(field_map.robot.yaw),
         x_body, y_body, angle_deg(angle_body), imu.raw_yaw,
-        HUI_LOSS_CM, HUI_POS_TOL_CM, HUI_ANGLE_TOL_DEG, HUI_STOP_CM_S, 0.0f,
-        0.0f, 0.0f, 0.0f, HUI_FIRMWARE_VERSION
+        0.0f, HUI_POS_TOL_CM, HUI_ANGLE_TOL_DEG, HUI_STOP_CM_S, 0.0f,
+        FIELD_VISION_X_CM, FIELD_VISION_Y_CM, FIELD_VISION_YAW_DEG, HUI_FIRMWARE_VERSION
     };
     hui_log_record(LOG_START, now, &r, sizeof(r));
 }
 
 static void fix_position(const UpperFrame *zone, const FieldPose *pose, uint32_t now)
 {
-    float u = zone->x_mm * 0.1f, v = zone->y_mm * 0.1f;
+    float u, v, x, y, dx, dy;
     float c = cosf(pose->yaw), s = sinf(pose->yaw);
-    float x = run.zone.zx - (u * c + v * s);
-    float y = run.zone.zy - (-u * s + v * c);
-    float dx = x - pose->x, dy = y - pose->y;
     FixLog r;
+
+    field_map_camera_to_body(zone->x_mm * 0.1f, zone->y_mm * 0.1f, &u, &v);
+    x = run.zone.zx - (u * c + v * s);
+    y = run.zone.zy - (-u * s + v * c);
+    dx = x - pose->x;
+    dy = y - pose->y;
 
     if (!(x >= 0.0f && x <= 300.0f && y >= 0.0f && y <= 300.0f)) {
         observe_miss(REASON_OUTLIER, now, zone->flags, 1);
@@ -296,6 +318,7 @@ static void fix_position(const UpperFrame *zone, const FieldPose *pose, uint32_t
     r.flags = zone->flags;
     r.matches = 1U;
     field_map_translate(dx, dy);
+    heading_log_event(now, HEADING_VISION_FIX);
     hui_log_record(LOG_FIX, now, &r, sizeof(r));
     ++run.fixes;
     run.good_frame = run.frame;
@@ -303,8 +326,10 @@ static void fix_position(const UpperFrame *zone, const FieldPose *pose, uint32_t
     run.good_travel = field_map_travel_cm();
     run.good_angle = zone->angle;
     run.good_heading = pose->yaw;
-    run.terminal_wait = 0;
+    run.has_reference = 1;
     run.applied_tick = now;
+    if (run.terminal_active) run.terminal_tick = now;
+    run.new_reference = 1;
     run.obs_reason = REASON_FIX;
 }
 
@@ -316,7 +341,7 @@ static void process_pending(uint32_t now)
         FieldPose pose;
         if (reason == REASON_NONE && now - frame->tick >= HUI_OBS_MAX_MS)
             reason = REASON_STALE;
-        if (reason == REASON_NONE && run.fixes && (int32_t)(frame->tick - run.last_good_tick) < 0)
+        if (reason == REASON_NONE && run.has_reference && (int32_t)(frame->tick - run.last_good_tick) < 0)
             reason = REASON_OLD;
         if (reason == REASON_NONE) {
             if (pose_flags(now) != 3U) {
@@ -399,8 +424,10 @@ static void enqueue_upper(uint32_t now)
 void hui_ku_observe_upper(void)
 {
     uint32_t now;
-    if (!run.owns || run.stage == HUI_COMPLETE || run.epoch != field_map.epoch) return;
+    if (!run.owns || run.epoch != field_map.epoch || run.stage == HUI_COMPLETE ||
+        run.stage == HUI_PROTECT || run.stage == HUI_FAILED) return;
     now = HAL_GetTick();
+    if (run.stage == HUI_INIT && pose_flags(now) != 3U) return;
     enqueue_upper(now);
     process_pending(now);
 }
@@ -422,114 +449,172 @@ static uint8_t is_settled(uint32_t now)
     return now - run.settling_at >= HUI_SETTLE_MS;
 }
 
+static Plan scan_plan(uint8_t reason)
+{
+    Plan p = { HUI_REACQUIRE, ACTION_SEARCH, reason, 0, 0, HUI_SCAN_DEG_S };
+    return p;
+}
+
+static Plan terminal_plan(uint32_t now, uint8_t visual_fresh, uint8_t in_tolerance, float yaw)
+{
+    Plan p = { HUI_ALIGN, ACTION_STOP, REASON_ANGLE_WAIT, 0, 0, 0 };
+    const float angle_tolerance = run.embedded ? HUI_KEY3_ANGLE_TOL_DEG : HUI_ANGLE_TOL_DEG;
+
+    if (!run.terminal_active) {
+        run.terminal_active = 1;
+        run.terminal_tick = now;
+    }
+    run.terminal_lost_ms = now - run.terminal_tick;
+    if (run.terminal_lost_ms >= HUI_LOSS_MS) {
+        run.settling = 0;
+        run.scan_yaw = angle_imu;
+        run.scan_turn = 0.0f;
+        run.scan_imu_tick = imu.tick;
+        return scan_plan(REASON_SCAN_TIMEOUT);
+    }
+    if (!run.has_reference || now - run.applied_tick >= HUI_LOSS_MS) {
+        run.settling = 0;
+        return p;
+    }
+
+    /* The accepted exposure fixes the field bearing; carry it over brief gaps. */
+    run.bearing = angle_deg(run.good_heading + run.good_angle * DEG_RAD -
+                            (yaw + (angle_imu - angle_body)));
+    if (fabsf(run.bearing) > angle_tolerance) {
+        p.action = visual_fresh ? ACTION_CAMERA : ACTION_PREDICTED;
+        p.reason = REASON_TURN;
+        p.turn = HUI_TERMINAL_YAW_KP * run.bearing;
+        run.settling = 0;
+        return p;
+    }
+
+    p.reason = REASON_AT_POINT;
+    if (run.embedded) {
+        if (visual_fresh) p.stage = HUI_COMPLETE;
+        return p;
+    }
+    /* Publish terminal alignment on entry. Recovery from a scan can go straight
+     * to confirmation when both position and heading are already in tolerance. */
+    if (run.stage != HUI_ALIGN && run.stage != HUI_CONFIRM && run.stage != HUI_REACQUIRE)
+        return p;
+
+    p.stage = HUI_CONFIRM;
+    if (is_settled(now) && run.stage == HUI_CONFIRM && in_tolerance &&
+        visual_fresh && fabsf(run.good_angle) <= HUI_ANGLE_TOL_DEG) {
+        p.stage = HUI_COMPLETE;
+        p.reason = REASON_SETTLED;
+    }
+    return p;
+}
+
 static Plan next_plan(uint32_t now, uint8_t hazard)
 {
     Plan p = { HUI_PROTECT, ACTION_STOP, REASON_NONE, 0, 0, 0 };
-    float dx, dy, distance, yaw, c, s, gain;
-    uint8_t use_camera, vision_lost;
+    float dx, dy, yaw, c, s, gain;
+    uint8_t visual_fresh, use_camera, in_tolerance;
 
-    if (run.stage == HUI_COMPLETE) {
-        p.stage = HUI_COMPLETE;
-        p.reason = REASON_SETTLED;
+    if (run.stage == HUI_COMPLETE || run.stage == HUI_PROTECT || run.stage == HUI_FAILED) {
+        p.stage = run.stage;
+        p.reason = run.reason;
         return p;
     }
-    if (run.epoch != field_map.epoch) run.failed = 1;
-    if (run.failed) { p.reason = REASON_RESET; return p; }
-    if (pose_flags(now) != 3U) { p.reason = REASON_IMU; return p; }
+    if (run.terminal_active) run.terminal_lost_ms = now - run.terminal_tick;
+    if (run.epoch != field_map.epoch) { p.reason = REASON_RESET; return p; }
     if (hazard) { p.reason = REASON_HAZARD; return p; }
+    if (pose_flags(now) != 3U) {
+        if (run.stage == HUI_INIT) {
+            p.stage = HUI_INIT;
+            p.reason = REASON_NO_POSE;
+        } else {
+            p.reason = REASON_IMU;
+        }
+        return p;
+    }
+
+    if (run.stage == HUI_REACQUIRE) {
+        if (imu.tick - run.scan_imu_tick > IMU_TIMEOUT_MS) {
+            p.reason = REASON_IMU;
+            return p;
+        }
+        run.scan_imu_tick = imu.tick;
+        /* imu.c unwraps the sensor angle. Net clockwise motion subtracts any
+         * reverse movement instead of counting the same arc twice. */
+        run.scan_turn = angle_imu - run.scan_yaw;
+        if (!run.new_reference) {
+            if (run.scan_turn < 360.0f * DEG_RAD) return scan_plan(REASON_SCAN_PROGRESS);
+            p.stage = HUI_FAILED;
+            p.reason = REASON_SCAN_FULL;
+            return p;
+        }
+        /* An observation accepted this cycle wins even at a full turn. */
+    }
 
     dx = goal_x();
     dy = goal_y();
-    distance = hypotf(dx, dy);
     yaw = field_map.robot.yaw;
-    use_camera = run.obs_reason == REASON_FIX && now - run.last_good_tick < HUI_OBS_MAX_MS;
-    vision_lost = !use_camera && run.fixes &&
-                  (now - run.last_good_tick >= HUI_LOSS_MS || lost_travel() >= HUI_LOSS_CM);
-    /* Advance the measured angle to the current IMU heading. The predicted
-     * bearing takes over as soon as the latest accepted evidence is lost. */
+    visual_fresh = run.has_reference && run.obs_reason == REASON_FIX &&
+                   now - run.last_good_tick < HUI_OBS_MAX_MS;
+    use_camera = visual_fresh || run.new_reference;
+    in_tolerance = run.embedded ? hypotf(dx, dy) <= HUI_KEY3_POS_TOL_CM :
+                   (fabsf(dx) <= HUI_POS_TOL_CM && fabsf(dy) <= HUI_POS_TOL_CM);
     run.bearing = use_camera ? angle_deg(run.good_angle * DEG_RAD + run.good_heading - yaw) :
                   angle_deg(atan2f(run.zone.zx - field_map.robot.x,
                                    run.zone.zy - field_map.robot.y) - yaw);
 
-    if (fabsf(dx) <= HUI_POS_TOL_CM && fabsf(dy) <= HUI_POS_TOL_CM) {
-        p.stage = HUI_CONFIRM;
-        p.reason = REASON_AT_POINT;
-        if (vision_lost) {
-            run.settling = 0;
-            p.stage = HUI_REACQUIRE;
-            p.reason = lost_travel() >= HUI_LOSS_CM ? REASON_LOSS_TRAVEL : REASON_LOSS_TIME;
-            return p;
-        }
-        if (run.fixes) {
-            /* Carry the accepted exposure's field bearing across short gaps.
-             * Apply the IMU motion since the last encoder-aligned heading. */
-            float current_yaw = yaw + (angle_imu - angle_body);
-            run.bearing = angle_deg(run.good_heading + run.good_angle * DEG_RAD - current_yaw);
-            if (fabsf(run.bearing) <= HUI_ANGLE_TOL_DEG) run.terminal_wait = 1;
-        }
-        if (fabsf(run.bearing) > HUI_ANGLE_TOL_DEG && !run.terminal_wait) {
-            p.action = use_camera ? ACTION_CAMERA : run.fixes ? ACTION_PREDICTED : ACTION_SEARCH;
-            p.reason = REASON_TURN;
-            p.turn = 2.5f * run.bearing;
-            run.settling = 0;
-        } else {
-            uint8_t settled = is_settled(now);
-            if (use_camera && settled && fabsf(run.good_angle) <= HUI_ANGLE_TOL_DEG &&
-                fabsf(run.bearing) <= HUI_ANGLE_TOL_DEG) {
-                p.stage = HUI_COMPLETE;
-                p.reason = REASON_SETTLED;
-            }
-        }
-        return p;
-    }
+    /* KEY3 aims from the first accepted position. KEY2 may approach again after a new fix. */
+    if ((run.embedded || run.stage != HUI_INIT) &&
+        (in_tolerance || (run.terminal_active && (run.embedded || !run.new_reference))))
+        return terminal_plan(now, visual_fresh, in_tolerance, yaw);
 
-    run.terminal_wait = run.settling = 0;
-    if (vision_lost) {
-        float sweep = ((now - run.last_good_tick) / HUI_LOSS_MS) % 2U ?
-                      HUI_REOBSERVE_DEG : -HUI_REOBSERVE_DEG;
-        p.stage = HUI_REACQUIRE;
-        p.reason = lost_travel() >= HUI_LOSS_CM ? REASON_LOSS_TRAVEL : REASON_LOSS_TIME;
-        p.action = ACTION_SEARCH;
-        p.turn = 2.5f * angle_deg((run.bearing + sweep) * DEG_RAD);
-        return p;
-    }
+    run.settling = 0;
+    run.terminal_active = 0;
+    run.terminal_lost_ms = 0;
+    p.stage = use_camera ? HUI_VISUAL : HUI_SEEK;
+    p.reason = REASON_BEGIN;
+    if (use_camera) p.reason = REASON_FIX;
+    else if (run.stage == HUI_VISUAL)
+        p.reason = run.obs_reason == REASON_FIX ? REASON_STALE : run.obs_reason;
+    if (in_tolerance) return p;
 
-    p.stage = use_camera ? HUI_VISUAL : run.fixes ? HUI_COAST : HUI_SEEK;
-    p.action = use_camera ? ACTION_CAMERA : ACTION_PREDICTED;
-    p.reason = use_camera ? REASON_FIX : run.obs_reason ? run.obs_reason : REASON_BEGIN;
-    /* Position controls translation independently of the target bearing.
-     * This still moves toward the centreline when the camera angle is zero. */
-    gain = fminf(2.0f, HUI_MOVE_CM_S / distance);
+    /* Position controls translation independently of where the camera points. */
+    gain = fminf(HUI_APPROACH_KP, TASK_DEFAULT_SPEED_CM_S / hypotf(dx, dy));
     c = cosf(yaw);
     s = sinf(yaw);
+    p.action = use_camera ? ACTION_CAMERA : ACTION_PREDICTED;
     p.forward = (dx * s + dy * c) * gain;
     p.right = (dx * c - dy * s) * gain;
     p.turn = 2.5f * run.bearing;
     return p;
 }
 
-uint8_t hui_ku_start(uint8_t source, uint8_t blocked)
+HuiKuZone hui_ku_zone(uint8_t casualty)
+{
+    /* 300 cm field; 60 cm interior split into two 30 cm halves.
+     * The 50 cm staging distance is the existing material-zone datum. */
+    if (RETURN_TEAM == VISION_RED)
+        return casualty ? (Zone){165, 282, 165, 232, VISION_RED_CASUALTY_ZONE} :
+                          (Zone){135, 282, 135, 232, VISION_RED_MATERIAL_ZONE};
+    return casualty ? (Zone){135, 18, 135, 68, VISION_BLUE_CASUALTY_ZONE} :
+                      (Zone){165, 18, 165, 68, VISION_BLUE_MATERIAL_ZONE};
+}
+
+static void begin_run(uint8_t source, uint8_t blocked, uint32_t now, uint8_t embedded, uint8_t casualty)
 {
     unsigned i;
-    uint32_t now = HAL_GetTick();
-    if (!hui_log_begin(now)) return HUI_START_BUSY;
 
     memset(&run, 0, sizeof(run));
-    run.zone = RETURN_TEAM == VISION_RED ?
-        (Zone){ 135.0f, 282.0f, 135.0f, 232.0f, VISION_RED_MATERIAL_ZONE } :
-        (Zone){ 165.0f, 18.0f, 165.0f, 68.0f, VISION_BLUE_MATERIAL_ZONE };
+    run.zone = hui_ku_zone(casualty);
     run.epoch = field_map.epoch;
+    run.embedded = embedded;
     run.started = run.last_good_tick = run.observed_before = now;
     run.good_travel = field_map_travel_cm();
     run.frame = vision.upper.frame_id;
     run.obs_tick = vision.upper.updated_ms - vision.upper.age_ms;
     run.frame_seen = vision.upper.fresh ||
         (vision.upper.updated_ms && vision.upper.age_ms != UINT32_MAX);
-    run.input_seen = run.frame_seen;
-    run.input_frame = run.frame;
     run.wheel_tick = encoder1.last_tick;
     for (i = 0; i < 4; ++i) run.wheel_count[i] = encoder_get_count(encoders[i]);
-    record_start(source, blocked, now);
+    if (!embedded) record_start(source, blocked, now);
     if (blocked != HUI_START_OK) {
         run.rejected_start = 1;
         change_stage(HUI_PROTECT, ACTION_STOP,
@@ -537,18 +622,27 @@ uint8_t hui_ku_start(uint8_t source, uint8_t blocked)
     } else {
         run.owns = 1;
         goto_target.valid = 0;
-        step = HUI_KU_TASK_STEP;
-        if (pose_flags(now) == 3U)
-            change_stage(HUI_SEEK, ACTION_PREDICTED, REASON_BEGIN, now);
-        else
-            change_stage(HUI_PROTECT, ACTION_STOP, REASON_NO_POSE, now);
+        change_stage(HUI_INIT, ACTION_STOP,
+                     pose_flags(now) == 3U ? REASON_BEGIN : REASON_NO_POSE, now);
     }
     record_nav(now);
     record_wheels(now);
+}
+
+uint8_t hui_ku_start(uint8_t source, uint8_t blocked)
+{
+    uint32_t now = HAL_GetTick();
+    if (!hui_log_begin(now)) return HUI_START_BUSY;
+    begin_run(source,blocked,now,0,0);
     return blocked;
 }
 
-void hui_ku_update(uint8_t hazard)
+void hui_ku_start_embedded_zone(uint8_t casualty)
+{
+    begin_run(0,HUI_START_OK,HAL_GetTick(),1,casualty);
+}
+
+static void update_run(uint8_t hazard, HuiMotionFilter filter)
 {
     uint32_t now, nav_period, wheel_period;
     uint8_t changed = 0;
@@ -557,29 +651,53 @@ void hui_ku_update(uint8_t hazard)
     now = HAL_GetTick();
     if (run.owns) {
         Plan p;
-        if (run.stage != HUI_COMPLETE && run.epoch == field_map.epoch) {
+        if (run.stage != HUI_COMPLETE && run.stage != HUI_PROTECT &&
+            run.stage != HUI_FAILED && run.epoch == field_map.epoch) {
             hui_ku_observe_upper();
             if (!run.pending_count && now - run.observed_before >= HUI_OBS_MAX_MS)
                 observe_miss(REASON_SILENCE, now, 0U, 0);
         }
         p = next_plan(now, hazard);
         if (p.stage == HUI_PROTECT) run.settling = 0;
-        if (p.action == ACTION_STOP) {
+        if (p.action == ACTION_STOP || (filter && !filter(p.stage,&p.forward,&p.right,&p.turn))) {
             if (Motor_DriveEnabled()) Motor_SetDriveEnabled(0);
         } else {
             Motor_SetDriveEnabled(1);
             body_move(p.forward, p.right, p.turn);
         }
         changed = change_stage(p.stage, p.action, p.reason, now);
-        task_info.reason = p.reason == REASON_HAZARD ? TASK_HAZARD :
-            p.stage == HUI_PROTECT ? TASK_RETURN_POSE_WAIT :
-            (p.stage == HUI_REACQUIRE || (p.stage == HUI_CONFIRM && run.obs_reason != REASON_FIX)) ?
-            TASK_RETURN_X_NO_ZONE : TASK_OK;
+        task_info.reason = TASK_OK;
+        if (p.reason == REASON_HAZARD) task_info.reason = TASK_HAZARD;
+        else if (p.stage == HUI_PROTECT || p.reason == REASON_NO_POSE)
+            task_info.reason = TASK_RETURN_POSE_WAIT;
+        else if (p.stage == HUI_FAILED) task_info.reason = TASK_SEARCH_TIMEOUT;
+        else if (p.stage == HUI_REACQUIRE || p.reason == REASON_ANGLE_WAIT ||
+                 (p.stage == HUI_CONFIRM && (run.obs_reason != REASON_FIX ||
+                                              now - run.last_good_tick >= HUI_OBS_MAX_MS)))
+            task_info.reason = TASK_RETURN_X_NO_ZONE;
     }
     nav_period = run.stage == HUI_COMPLETE ? 1000U : 100U;
     wheel_period = run.stage == HUI_COMPLETE ? 1000U : 200U;
     if (changed || now - run.nav_tick >= nav_period) record_nav(now);
+    run.new_reference = 0;
     if (encoder1.last_tick - run.wheel_tick >= wheel_period) record_wheels(now);
+}
+
+void hui_ku_update(uint8_t hazard)
+{
+    update_run(hazard,0);
+}
+
+void hui_ku_update_embedded(HuiMotionFilter filter)
+{
+    if (run.embedded) update_run(0,filter);
+}
+
+void hui_ku_cancel_embedded(void)
+{
+    if (!run.embedded) return;
+    flush_misses(HAL_GetTick());
+    run.embedded = run.owns = 0;
 }
 
 void hui_ku_end(uint8_t source)
@@ -590,13 +708,16 @@ void hui_ku_end(uint8_t source)
     EndLog r;
     if (!hui_log_active()) return;
     now = HAL_GetTick();
-    if (run.owns && run.stage != HUI_COMPLETE && run.obs_reason != REASON_FIX)
-        remember_loss(now);
+    if (run.owns && run.stage != HUI_COMPLETE && run.stage != HUI_FAILED && run.stage != HUI_PROTECT) {
+        if (run.obs_reason != REASON_FIX) remember_loss(now);
+        if (run.terminal_active) run.terminal_lost_ms = now - run.terminal_tick;
+    }
     flush_misses(now);
     r.source = source;
     r.stage = run.stage;
     r.reason = run.reason;
-    r.outcome = run.rejected_start ? OUTCOME_REJECTED : run.failed ? OUTCOME_FAILED :
+    r.outcome = run.rejected_start ? OUTCOME_REJECTED :
+                run.stage == HUI_FAILED || run.stage == HUI_PROTECT ? OUTCOME_FAILED :
                 run.stage == HUI_COMPLETE ? OUTCOME_COMPLETE : OUTCOME_INTERRUPTED;
     r.drive = Motor_DriveEnabled();
     r.started_tick = run.started;
@@ -621,7 +742,9 @@ void hui_ku_end(uint8_t source)
     r.dy = goal_y();
     r.bearing = run.bearing;
     r.longest_loss_cm = run.longest_loss_cm;
-    change_stage(HUI_STOPPED, ACTION_STOP, REASON_KEY4, now);
+    r.terminal_lost_ms = run.terminal_lost_ms;
+    r.scan_angle_deg = scan_degrees();
+    change_stage(HUI_IDLE, ACTION_STOP, REASON_KEY4, now);
     record_nav(now);
     record_wheels(now);
     hui_log_record(LOG_END, now, &r, sizeof(r));
@@ -629,5 +752,5 @@ void hui_ku_end(uint8_t source)
     run.owns = 0;
 }
 
-uint8_t hui_ku_controls(void) { return run.owns; }
+uint8_t hui_ku_controls(void) { return run.owns && !run.embedded; }
 HuiKuStage hui_ku_stage(void) { return run.stage; }

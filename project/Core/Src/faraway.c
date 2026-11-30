@@ -9,6 +9,7 @@
 #include "motor.h"
 #include "decode_move.h"
 #include "field_map.h"
+#include "hui_ku.h"
 #include "imu.h"
 #include <math.h>
 
@@ -18,11 +19,12 @@
 #define U5_MAX_RAW (U5_MAX_PAYLOAD + 12U)
 #define U5_MAX_WIRE (U5_MAX_RAW + U5_MAX_RAW / 254U + 2U)
 #define U5_MAX_OBJECTS 12U
+#define U5_KEY2_MISSION_FLAG 0x80U /* LIVE/EVENT reason high bit distinguishes shared step 90. */
 
 typedef enum {
     U5_LIVE = 1, U5_EVENT, U5_TRACK, U5_HISTORY, U5_INFO, U5_STATS,
     U5_STEER, U5_ACK, U5_CONTROL, U5_ERROR, U5_MAP_SYNC,
-    U5_KEY2_META, U5_KEY2_CHUNK
+    U5_KEY2_META, U5_KEY2_CHUNK, U5_HEADING_META, U5_HEADING_CHUNK
 } U5_Type;
 
 typedef enum {
@@ -287,7 +289,7 @@ static uint8_t map_delivered[FIELD_TRACK_CAPACITY];
 static unsigned map_cursor;
 static uint16_t sync_id;
 static uint8_t sync_index, sync_total;
-static bool sync_active, sync_started, sync_requested;
+static bool sync_active, sync_started, sync_requested, sector_view;
 
 /* KEY2 records use ordinary SRAM and CPU-only CCM. No UART transfer refers
  * to either bank directly. One sparse index entry covers 16 records.
@@ -308,7 +310,7 @@ static bool sync_active, sync_started, sync_requested;
  * After KEY4 the normal 2000 B/s UART budget governs recovery. */
 #define HUI_MOVING_CREDIT_MAX 300000L
 #define HUI_MOVING_CREDIT_MIN (-1500000L)
-#define HUI_SCHEMA_VERSION 1U
+#define HUI_SCHEMA_VERSION 2U
 
 /* START, STEP and END use reserved capacity. Record kinds match hui_ku.h. */
 enum { HUI_KEEP_START = 1, HUI_KEEP_STEP = 2, HUI_KEEP_END = 7 };
@@ -326,8 +328,112 @@ static struct {
     uint32_t used, sram_used;
     int32_t moving_credit;
     uint16_t records;
+    uint8_t schema;
     bool active, sealed, meta_pending, read_pending;
 } hui_log;
+
+#define HEADING_BANK_SIZE 640U
+#define HEADING_CAPACITY (2U * HEADING_BANK_SIZE)
+#define HEADING_CHUNK_SIZE 12U
+
+typedef struct {
+    uint32_t tick;
+    int16_t wheel_delta[4];
+    int16_t yaw_cdeg;
+    uint16_t flags;
+} HeadingRecord;
+typedef char HeadingRecordSize[(sizeof(HeadingRecord) == 16U) ? 1 : -1];
+
+#if defined(__CC_ARM)
+__attribute__((section("HEADING_LOG_A"), zero_init))
+#endif
+static HeadingRecord heading_bank_a[HEADING_BANK_SIZE];
+#if defined(__CC_ARM)
+__attribute__((section("HEADING_LOG_B"), zero_init))
+#endif
+static HeadingRecord heading_bank_b[HEADING_BANK_SIZE];
+
+static struct {
+    int64_t counts[4];
+    uint32_t session, start_tick, end_tick, sample_tick, dropped, missing;
+    uint16_t count, read_index;
+    bool active, has_sample, meta_pending, read_pending;
+} heading_log;
+
+static HeadingRecord *heading_at(uint16_t index)
+{
+    return index < HEADING_BANK_SIZE ? &heading_bank_a[index] : &heading_bank_b[index-HEADING_BANK_SIZE];
+}
+
+static void heading_append(const HeadingRecord *record)
+{
+    if (heading_log.count == HEADING_CAPACITY) {
+        if (heading_log.dropped != UINT32_MAX) ++heading_log.dropped;
+        return;
+    }
+    *heading_at(heading_log.count++) = *record;
+}
+
+void heading_log_sample(uint32_t tick, const int64_t counts[4], float yaw, bool imu_valid)
+{
+    HeadingRecord record;
+    uint32_t elapsed;
+    unsigned wheel;
+    if (!heading_log.active || (int32_t)(tick-heading_log.start_tick)<0 ||
+        (heading_log.has_sample && (int32_t)(tick-heading_log.sample_tick)<=0)) return;
+    memset(&record,0,sizeof(record));
+    record.tick = tick;
+    if (imu_valid) {
+        record.flags = HEADING_IMU_VALID;
+        record.yaw_cdeg = (int16_t)lroundf(atan2f(sinf(yaw),cosf(yaw))*5729.5779513f);
+    }
+
+    if (heading_log.has_sample) {
+        elapsed = tick-heading_log.sample_tick;
+        if (elapsed >= ODOM_PERIOD_MS + ODOM_PERIOD_MS/2U) {
+            record.flags |= HEADING_TIME_GAP;
+            heading_log.missing += (elapsed+ODOM_PERIOD_MS/2U)/ODOM_PERIOD_MS-1U;
+        }
+        for (wheel=0; wheel<4; ++wheel) {
+            const int64_t delta = counts[wheel]-heading_log.counts[wheel];
+            if (delta < INT16_MIN || delta > INT16_MAX) record.flags |= HEADING_DELTA_LOST;
+            else record.wheel_delta[wheel] = (int16_t)delta;
+        }
+    } else {
+        record.flags |= HEADING_BASELINE;
+        heading_log.has_sample = true;
+    }
+    memcpy(heading_log.counts,counts,sizeof(heading_log.counts));
+    heading_log.sample_tick = tick;
+    heading_append(&record);
+}
+
+void heading_log_event(uint32_t tick, uint16_t event)
+{
+    if (heading_log.active) {
+        HeadingRecord record;
+        memset(&record,0,sizeof(record));
+        record.tick = tick;
+        record.flags = event;
+        heading_append(&record);
+    }
+}
+
+static uint8_t heading_control(uint32_t id, uint32_t operation, uint32_t now)
+{
+    if (operation) {
+        if (!id || heading_log.active) return 3;
+        memset(&heading_log,0,sizeof(heading_log));
+        heading_log.session = id;
+        heading_log.start_tick = now;
+        heading_log.active = true;
+    } else if (heading_log.active) {
+        heading_log.active = false;
+        heading_log.end_tick = now;
+    }
+    heading_log.meta_pending = true;
+    return 0;
+}
 
 static uint8_t *hui_record_at(uint32_t offset)
 {
@@ -363,8 +469,16 @@ uint8_t hui_log_begin(uint32_t tick)
     hui_log.used = hui_log.sram_used = hui_log.records = 0;
     hui_log.start_tick = tick;
     hui_log.end_tick = 0;
+    hui_log.schema = HUI_SCHEMA_VERSION;
     hui_log.sealed = hui_log.read_pending = false;
     hui_log.active = hui_log.meta_pending = true;
+    return 1;
+}
+
+uint8_t hui_log_begin_first(uint32_t tick)
+{
+    if (!hui_log_begin(tick)) return 0;
+    hui_log.schema = 3U;
     return 1;
 }
 
@@ -382,10 +496,11 @@ void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size)
     uint8_t *record;
 
     if (!hui_log.active || hui_log.sealed) return;
-    if (kind == HUI_KEEP_END) {
+    if (kind == HUI_KEEP_END || kind == FIRST_LOG_END) {
         byte_limit = HUI_LOG_BYTES;
         count_limit = HUI_LOG_RECORDS;
-    } else if (kind != HUI_KEEP_START && kind != HUI_KEEP_STEP) {
+    } else if (kind != HUI_KEEP_START && kind != HUI_KEEP_STEP &&
+               kind != FIRST_LOG_START && kind != FIRST_LOG_CHANGE) {
         byte_limit -= HUI_LOG_CRITICAL_BYTES;
         count_limit -= 64U;
     }
@@ -409,7 +524,7 @@ void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size)
     if (offset < HUI_LOG_SRAM_BYTES) hui_log.sram_used = hui_log.used;
     ++hui_log.records;
 
-    if (kind == HUI_KEEP_END) {
+    if (kind == HUI_KEEP_END || kind == FIRST_LOG_END) {
         hui_log.end_tick = tick;
         hui_log.sealed = true;
     }
@@ -496,6 +611,18 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
     }
 }
 
+static uint32_t boot_reset_flags;
+
+void faraway_set_reset_flags(uint32_t flags)
+{
+    boot_reset_flags = flags;
+}
+
+static uint8_t mission_wire_reason(void)
+{
+    return (uint8_t)(task_info.reason | (hui_ku_controls() ? U5_KEY2_MISSION_FLAG : 0U));
+}
+
 bool faraway_init(void)
 {
     if (opened) {
@@ -534,11 +661,11 @@ bool faraway_init(void)
     merged_snapshots = event_overflow = 0;
     ack_head = ack_count = event_head = event_count = error_head = error_count = 0;
     observed_step = step;
-    observed_reason = task_info.reason;
+    observed_reason = mission_wire_reason();
     map_epoch = field_map.epoch;
     memset(map_delivered, 0, sizeof(map_delivered));
     map_cursor = sync_id = 0;
-    sync_active = false;
+    sync_active = sector_view = false;
     opened = true;
     __HAL_UART_CLEAR_OREFLAG(&huart5);
     if (HAL_UART_Receive_IT(&huart5, &rx_byte, 1U) != HAL_OK) {
@@ -702,7 +829,7 @@ static uint16_t encode_live(uint32_t now, bool cameras)
     uint8_t inside = task_info.inside_frames > 15U ? 15U : task_info.inside_frames;
     uint8_t outside = task_info.outside_frames > 15U ? 15U : task_info.outside_frames;
     live.step = step;
-    live.reason = task_info.reason;
+    live.reason = mission_wire_reason();
     live.held_kind = task_info.held_kind;
     live.roi_counts = (uint8_t)(inside | (outside << 4));
     live.servo = servo_angle;
@@ -814,9 +941,56 @@ static bool send_hui_meta(uint32_t now)
     U5_U32(&payload, hui_log.end_tick);
     U5_U16(&payload, hui_log.records);
     U5_U8(&payload, hui_log.active ? 1U : hui_log.sealed ? 2U : 0U);
-    U5_U8(&payload, HUI_SCHEMA_VERSION);
+    U5_U8(&payload, hui_log.schema ? hui_log.schema : HUI_SCHEMA_VERSION);
     if (!send_payload(U5_KEY2_META, now, background_reserve(now), false)) return false;
     hui_log.meta_pending = false;
+    return true;
+}
+
+static bool send_heading_meta(uint32_t now)
+{
+    U5_U32(&payload, heading_log.session);
+    U5_U32(&payload, heading_log.start_tick);
+    U5_U32(&payload, heading_log.end_tick);
+    U5_U32(&payload, heading_log.dropped);
+    U5_U32(&payload, heading_log.missing);
+    U5_U16(&payload, heading_log.count);
+    U5_U16(&payload, HEADING_CAPACITY);
+    U5_U8(&payload, heading_log.active ? 1U : heading_log.session ? 2U : 0U);
+    U5_U8(&payload, ODOM_PERIOD_MS);
+    U5_U32(&payload, ODOM_ENCODER_COUNTS_PER_REV);
+    U5_F32(&payload, wheel_diameter);
+    U5_F32(&payload, wheel_X_length);
+    U5_F32(&payload, wheel_Y_length);
+    U5_F32(&payload, ODOM_LATERAL_SCALE);
+    U5_F32(&payload, ODOM_FORWARD_SCALE);
+    if (!send_payload(U5_HEADING_META,now,background_reserve(now),false)) return false;
+    heading_log.meta_pending = false;
+    return true;
+}
+
+static bool send_heading_chunk(uint32_t now)
+{
+    uint16_t index, end;
+    unsigned wheel;
+    const float cm_per_count = wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    if (Motor_DriveEnabled() || fabsf(encoder1.speed * cm_per_count)>2.0f ||
+        fabsf(encoder2.speed * cm_per_count)>2.0f || fabsf(encoder3.speed * cm_per_count)>2.0f ||
+        fabsf(encoder4.speed * cm_per_count)>2.0f) return false;
+    end = heading_log.read_index + HEADING_CHUNK_SIZE;
+    if (end > heading_log.count) end = heading_log.count;
+    U5_U32(&payload, heading_log.session);
+    U5_U16(&payload, heading_log.read_index);
+    U5_U8(&payload, (uint8_t)(end-heading_log.read_index));
+    for (index=heading_log.read_index; index<end; ++index) {
+        const HeadingRecord *r = heading_at(index);
+        U5_U32(&payload,r->tick);
+        for (wheel=0; wheel<4; ++wheel) U5_U16(&payload,(uint16_t)r->wheel_delta[wheel]);
+        U5_U16(&payload,(uint16_t)r->yaw_cdeg);
+        U5_U16(&payload,r->flags);
+    }
+    if (!send_payload(U5_HEADING_CHUNK,now,background_reserve(now),false)) return false;
+    heading_log.read_pending = false;
     return true;
 }
 
@@ -904,9 +1078,10 @@ static bool send_live(uint32_t now)
 
 void faraway_task_observe(void)
 {
-    if (!opened || (step == observed_step && task_info.reason == observed_reason)) return;
+    const uint8_t reason = mission_wire_reason();
+    if (!opened || (step == observed_step && reason == observed_reason)) return;
     observed_step = step;
-    observed_reason = task_info.reason;
+    observed_reason = reason;
     if (event_count >= EVENT_CAPACITY) {
         ++event_overflow;
     } else {
@@ -975,7 +1150,8 @@ static void send_info(uint32_t now)
     U5_U32(&payload, field_map.epoch);
     U5_PutPose(&payload, &origin);
     U5_PutPose(&payload, &extrinsic);
-    U5_U16(&payload, 0x002FU); /* History, map sync, steering, control, KEY2 log. */
+    U5_U16(&payload, 0x01EFU); /* Existing capabilities plus KEY3 first delivery (0x100). */
+    U5_U32(&payload, boot_reset_flags);
     if (send_payload(U5_INFO, now, LIVE_RESERVE, false)) info_pending = false;
 }
 
@@ -998,7 +1174,38 @@ static void send_control(uint32_t now)
     }
 }
 
-static void send_stats(uint32_t now)
+static uint16_t sector_coord_mm(float cm)
+{
+    float mm=cm*10.0f;
+    if (mm>32767.0f) return 32767U;
+    if (mm< -32768.0f) return 32768U;
+    return (uint16_t)(int16_t)lroundf(mm);
+}
+
+static void put_material_map(uint32_t now)
+{
+    const FieldMaterialMap *map=&field_material_map;
+    unsigned i;
+    U5_U8(&payload,(uint8_t)MATERIAL_SECTOR_HALF_DEG);
+    U5_U8(&payload,(uint8_t)MATERIAL_SECTOR_MIN_CM);
+    U5_U8(&payload,(uint8_t)MATERIAL_SECTOR_MAX_CM);
+    U5_U32(&payload,map->frame);
+    U5_U32(&payload,map->captured_ms);
+    U5_U32(&payload,map->dropped);
+    U5_U8(&payload,map->observed);
+    U5_U8(&payload,map->count);
+    /* Historical positions occupy the prefix, followed by the latest frame. */
+    U5_U8(&payload,(map->observed && field_map.aligned && field_map.frame==map->frame &&
+                    now-map->captured_ms<=400U)?map->first_current:map->count);
+    for (i=0; i<map->count; ++i) {
+        const FieldMaterial *point=&map->points[i];
+        U5_U8(&payload,(uint8_t)(point->kind | (point->in_safety_zone?0x80U:0U)));
+        U5_U16(&payload,sector_coord_mm(point->x));
+        U5_U16(&payload,sector_coord_mm(point->y));
+    }
+}
+
+static bool send_stats(uint32_t now)
 {
     U5_U32(&payload, field_map.epoch);
     U5_U32(&payload, field_map.revision);
@@ -1013,8 +1220,10 @@ static void send_stats(uint32_t now)
     U5_U32(&payload, event_overflow);
     U5_U32(&payload, g_faraway_uart_error_count);
     U5_U16(&payload, tx_high_water);
-    if (send_payload(U5_STATS, now, background_reserve(now), false))
-        next_stats += ((now - next_stats) / 1000U + 1U) * 1000U;
+    if (sector_view) put_material_map(now);
+    if (!send_payload(U5_STATS, now, background_reserve(now), false)) return false;
+    next_stats += ((now - next_stats) / 1000U + 1U) * 1000U;
+    return true;
 }
 
 static bool send_steer(uint32_t now)
@@ -1064,6 +1273,7 @@ static int find_dirty_track(bool new_only)
     unsigned i;
     for (i = 0; i < field_map.track_count; ++i) {
         unsigned slot = (map_cursor + i) % field_map.track_count;
+        if (sector_view && field_tracks[slot].kind>=VISION_GREEN && field_tracks[slot].kind<=VISION_BLUE) continue;
         /* Unsent baseline items already carry the complete current track. */
         if (sync_requested || (sync_active && slot >= sync_index && slot < sync_total)) continue;
         if (!map_delivered[slot] ||
@@ -1138,7 +1348,8 @@ void faraway_report(void)
         map_epoch = field_map.epoch;
         memset(map_delivered, 0, sizeof(map_delivered));
         map_cursor = 0;
-        info_pending = sync_requested = true;
+        info_pending = true;
+        sync_requested = !sector_view;
     }
     if (tx_head != tx_tail || (int32_t)(now - tx_next_ms) < 0) return;
 
@@ -1155,12 +1366,17 @@ void faraway_report(void)
         send_control(now);
         return;
     }
-    if ((int32_t)(now - next_stats) >= 0) { send_stats(now); return; }
+    if ((int32_t)(now - next_stats) >= 0 && send_stats(now)) return;
+    payload.length = 0;
     if (history_pending) { (void)send_history(now); return; }
     payload.length = 0;
     if (hui_log.meta_pending && send_hui_meta(now)) return;
     payload.length = 0;
     if (hui_log.read_pending && send_hui_chunk(now)) return;
+    payload.length = 0;
+    if (heading_log.meta_pending && send_heading_meta(now)) return;
+    payload.length = 0;
+    if (heading_log.read_pending && send_heading_chunk(now)) return;
     payload.length = 0;
     if ((int32_t)(now - next_track) >= 0 && send_track(now)) return;
     payload.length = 0;
@@ -1263,6 +1479,21 @@ static void hui_read_command(char *command)
     hui_log.read_pending = true;
 }
 
+static void heading_read_command(char *command)
+{
+    char *comma = strchr(command,',');
+    uint32_t session, index;
+    if (!comma) return;
+    *comma = 0;
+    if (!command_uint(command,&session) || !command_uint(comma+1,&index)) return;
+    if (heading_log.active || !session || session != heading_log.session || index >= heading_log.count) {
+        heading_log.meta_pending = true;
+        return;
+    }
+    heading_log.read_index = (uint16_t)index;
+    heading_log.read_pending = true;
+}
+
 static void faraway_command(char *command)
 {
     char *star, *parts[6], *p;
@@ -1271,11 +1502,19 @@ static void faraway_command(char *command)
     uint16_t actual;
     uint8_t stop=0;
     command=faraway_trim(command);
-    if (!strcmp(command,"MAP")) { sync_requested=true; return; }
+    if (!strcmp(command,"MSEC")) {
+        sector_view=true;
+        sync_requested=sync_active=false;
+        next_stats=HAL_GetTick();
+        return;
+    }
+    if (!strcmp(command,"MAP")) { sector_view=false; sync_requested=true; return; }
     if (!strcmp(command,"GET")) {
         info_pending = control_pending = hui_log.meta_pending = true;
         return;
     }
+    if (!strcmp(command,"HRUN?")) { heading_log.meta_pending = true; return; }
+    if (!strncmp(command,"HREAD,",6U)) { heading_read_command(command+6U); return; }
     if (!strcmp(command, "KRUN?")) { hui_log.meta_pending = true; return; }
     if (!strncmp(command, "KRUN?,", 6U)) {
         uint32_t nonce;
@@ -1309,6 +1548,8 @@ static void faraway_command(char *command)
     }
     else if(count==6 && !strcmp(parts[2],"P"))
         status=steering_set_pid(args[0]*0.0001f,args[1]*0.0001f,args[2]*0.0001f)?0:3;
+    else if(count==4 && !strcmp(parts[2],"H") && args[0]<=1)
+        status=heading_control(id,args[0],HAL_GetTick());
     else if(count==4 && !strcmp(parts[2],"T") && args[0]<=1) {
         if(args[0] && !steer_stream)steer_last=HAL_GetTick()-200U;
         steer_stream=(uint8_t)args[0];steer_stream_tick=HAL_GetTick();status=0;

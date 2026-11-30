@@ -9,6 +9,14 @@
 #define MATCH_FORBIDDEN_COST (2.0f*MATCH_MISSED_COST)
 #define DEG_RAD (3.14159265358979323846f / 180.0f)
 FieldMap field_map;
+FieldMaterialMap field_material_map;
+/* Suppress pre-pickup exposures that arrive after the removal. */
+static struct {
+    float x, y;
+    uint32_t track_id, tick;
+    uint8_t valid, kind;
+} last_pickup;
+#define FIELD_PICKUP_FALLBACK_CM 3.0f
 static FieldPose history[HISTORY_SIZE];
 static unsigned next_pose, pose_count;
 static uint8_t processed, awaiting_pose;
@@ -338,6 +346,8 @@ void field_map_reset(uint32_t now)
 {
     uint32_t epoch=field_map.epoch+1U;
     memset(&field_map, 0, sizeof(field_map));
+    memset(&field_material_map, 0, sizeof(field_material_map));
+    last_pickup.valid = 0;
     field_map.epoch=epoch?epoch:1U;
     next_pose = pose_count = 0;
     processed = awaiting_pose = 0;
@@ -390,6 +400,101 @@ int field_map_pose_at(uint32_t tick, FieldPose *out)
     return 0; /* No extrapolation or silent substitution of the current pose. */
 }
 
+void field_map_camera_to_body(float right, float forward, float *body_x, float *body_y)
+{
+    const float a = FIELD_VISION_YAW_DEG * DEG_RAD;
+    *body_x = FIELD_VISION_X_CM + right * cosf(a) + forward * sinf(a);
+    *body_y = FIELD_VISION_Y_CM - right * sinf(a) + forward * cosf(a);
+}
+
+/* Use camera-ground XY for both membership tests. Admit whole frames only at
+ * their exposure pose; moving the robot must not move the stored field points. */
+static int in_material_sector(float right, float forward)
+{
+    const float radius_squared=right*right + forward*forward;
+    return forward>0.0f && fabsf(right)<=forward*tanf(MATERIAL_SECTOR_HALF_DEG*DEG_RAD)+0.0001f &&
+           radius_squared>=MATERIAL_SECTOR_MIN_CM*MATERIAL_SECTOR_MIN_CM-0.002f &&
+           radius_squared<=MATERIAL_SECTOR_MAX_CM*MATERIAL_SECTOR_MAX_CM+0.01f;
+}
+
+void field_map_forget_material(VisionKind kind, uint32_t track_id, float x, float y, uint32_t picked_tick)
+{
+    FieldMaterialMap *map=&field_material_map;
+    unsigned i, kept=0, history=0, fallback=FIELD_TRACK_CAPACITY;
+    float best=FIELD_PICKUP_FALLBACK_CM;
+    uint8_t known=0;
+    for (i=0; i<map->count; ++i) {
+        const FieldMaterial *p=&map->points[i];
+        float distance;
+        if (p->kind!=kind || p->in_safety_zone) continue;
+        if (track_id && p->track_id==track_id) known=1;
+        if (track_id && p->track_id) continue;
+        distance=hypotf(p->x-x,p->y-y);
+        if (distance<=best) { best=distance; fallback=i; }
+    }
+    last_pickup.x=x; last_pickup.y=y;
+    last_pickup.track_id=track_id; last_pickup.tick=picked_tick;
+    last_pickup.valid=1; last_pickup.kind=(uint8_t)kind;
+    if (!known && fallback<map->count) {
+        const FieldMaterial *p=&map->points[fallback];
+        last_pickup.x=p->x; last_pickup.y=p->y;
+        if (p->track_id) last_pickup.track_id=p->track_id;
+    }
+    for (i=0; i<map->count; ++i) {
+        const FieldMaterial *p=&map->points[i];
+        const uint8_t same_track=known && p->kind==kind && !p->in_safety_zone &&
+                                 p->track_id==track_id;
+        if (same_track || (!known && i==fallback)) continue;
+        if (i<map->first_current) ++history;
+        map->points[kept++]=*p;
+    }
+    map->count=(uint8_t)kept; map->first_current=(uint8_t)history;
+}
+
+static void refresh_materials(const VisionObservation *o, const FieldPose *pose)
+{
+    const float c=cosf(pose->yaw), s=sinf(pose->yaw);
+    const float cx=pose->x+FIELD_VISION_X_CM*c+FIELD_VISION_Y_CM*s;
+    const float cy=pose->y-FIELD_VISION_X_CM*s+FIELD_VISION_Y_CM*c;
+    const float yaw=pose->yaw+FIELD_VISION_YAW_DEG*DEG_RAD;
+    const float cc=cosf(yaw), ss=sinf(yaw);
+    FieldMaterialMap *map=&field_material_map;
+    unsigned i, retained=0;
+    for (i=0; i<map->count; ++i) {
+        const FieldMaterial *p=&map->points[i];
+        float dx=p->x-cx, dy=p->y-cy;
+        if (!in_material_sector(dx*cc-dy*ss,dx*ss+dy*cc))
+            map->points[retained++]=*p;
+    }
+    map->count=map->first_current=(uint8_t)retained;
+    map->frame=o->frame_id;
+    map->captured_ms=pose->tick;
+    map->observed=1;
+    for (i=0; i<o->count; ++i) {
+        const VisionObject *v=&o->objects[i];
+        FieldMaterial point;
+        float right=v->x_mm*0.1f, forward=v->y_mm*0.1f;
+        if (v->kind<VISION_GREEN || v->kind>VISION_BLUE || !v->position_present ||
+            !in_material_sector(right,forward)) continue;
+        point.x=cx+right*cc+forward*ss;
+        point.y=cy-right*ss+forward*cc;
+        point.kind=(uint8_t)v->kind;
+        point.in_safety_zone=v->in_safety_zone;
+        point.track_id=field_map.points[i].present?field_map.points[i].track_id:0;
+        if (point.kind==last_pickup.kind && !point.in_safety_zone && last_pickup.valid &&
+            (int32_t)(pose->tick-last_pickup.tick)<=0 &&
+            (point.track_id && last_pickup.track_id?
+                point.track_id==last_pickup.track_id:
+                hypotf(point.x-last_pickup.x,point.y-last_pickup.y)<=FIELD_PICKUP_FALLBACK_CM))
+            continue;
+        if (map->count==FIELD_TRACK_CAPACITY) {
+            if (map->dropped!=UINT32_MAX) ++map->dropped;
+            continue;
+        }
+        map->points[map->count++]=point;
+    }
+}
+
 /* Apply one distinct frame, using its already aligned pose when available. */
 static void apply_frame(const VisionObservation *o, const FieldPose *pose)
 {
@@ -397,6 +502,7 @@ static void apply_frame(const VisionObservation *o, const FieldPose *pose)
     predict_tracks();
     field_map.frame=o->frame_id;
     if (!pose || o->status==VISION_OBS_EMPTY) {
+        if (pose) refresh_materials(o,pose);
         clear_observation();
         return;
     }
@@ -406,28 +512,28 @@ static void apply_frame(const VisionObservation *o, const FieldPose *pose)
     for(i=0;i<o->count;++i) {
         const VisionObject *v=&o->objects[i];
         FieldPoint *p=&field_map.points[i];
-        float x,y,c,s;
+        float x,y,c,s,right,forward;
         memset(p,0,sizeof(*p));
         if (v->kind>=VISION_GREEN && v->kind<=VISION_BLUE && range_cm(v)<=12.0f)
             continue;
         if(v->position_present) {
-            const float a=FIELD_VISION_YAW_DEG*DEG_RAD;
-            float right=v->x_mm*0.1f, forward=v->y_mm*0.1f;
-            x=FIELD_VISION_X_CM+right*cosf(a)+forward*sinf(a);
-            y=FIELD_VISION_Y_CM-right*sinf(a)+forward*cosf(a);
+            right=v->x_mm*0.1f;
+            forward=v->y_mm*0.1f;
         } else {
             float a,r;
             if(v->distance_mm<0 || !v->angle_present ||
                !(v->angle>=-180.0f && v->angle<=180.0f))continue;
-            a=(v->angle+FIELD_VISION_YAW_DEG)*DEG_RAD;
+            a=v->angle*DEG_RAD;
             r=v->distance_mm*0.1f;
-            x=FIELD_VISION_X_CM+r*sinf(a);y=FIELD_VISION_Y_CM+r*cosf(a);
+            right=r*sinf(a);forward=r*cosf(a);
         }
+        field_map_camera_to_body(right,forward,&x,&y);
         c=cosf(field_map.observed.yaw);s=sinf(field_map.observed.yaw);
         p->x=field_map.observed.x+x*c+y*s;
         p->y=field_map.observed.y-x*s+y*c;p->present=1;
     }
     associate(o);
+    refresh_materials(o,pose);
 }
 void field_map_update(const VisionObservation *o, uint32_t now)
 {
@@ -436,7 +542,8 @@ void field_map_update(const VisionObservation *o, uint32_t now)
     const FieldPose *aligned_pose=NULL;
     if (!field_map.heading_valid || !o->fresh ||
         (o->status!=VISION_OBS_OK && o->status!=VISION_OBS_EMPTY) ||
-        o->age_ms>400U || wait>400U-o->age_ms || o->count>VISION_MAX_OBJECTS) {
+        o->age_ms>400U || wait>400U-o->age_ms || o->count>VISION_MAX_OBJECTS ||
+        (o->status==VISION_OBS_EMPTY && o->count)) {
         awaiting_pose=0;
         if (processed && processed_frame==o->frame_id) hide_observation();
         else clear_observation();
@@ -451,7 +558,7 @@ void field_map_update(const VisionObservation *o, uint32_t now)
     }
     if (awaiting_pose && awaiting_frame!=o->frame_id)
         clear_observation(); /* A frame that could not be aligned was superseded. */
-    if (o->status==VISION_OBS_OK) {
+    {
         if (field_map_pose_at(observed_tick,&pose)) {
             aligned_pose=&pose;
         } else if ((int32_t)(observed_tick-field_map.robot.tick)>0) {

@@ -2,6 +2,7 @@
 #include "servo.h"
 #include "decode_move.h"
 #include "hui_ku.h"
+#include "first_delivery.h"
 
 static uint8_t key_sample;
 static uint8_t key_state;
@@ -43,7 +44,9 @@ void Key_Update(void)
 static uint8_t key_dispatch(uint8_t keys, uint8_t source)
 {
     if (keys & KEY_4) {
+        const uint8_t first = first_delivery_controls();
         task_emergency_stop();
+        if (first) { first_delivery_stop(source); return 0; }
         if (keys & KEY_2) task_start_hui_ku(source, HUI_START_KEY4_HELD);
         hui_ku_end(source);
         return 0;
@@ -52,13 +55,15 @@ static uint8_t key_dispatch(uint8_t keys, uint8_t source)
         if (keys & KEY_2) task_start_hui_ku(source, HUI_START_KEY4_HELD);
         return HUI_START_KEY4_HELD;
     }
+    if (first_delivery_controls()) return HUI_START_BUSY;
     if (keys & KEY_1) {
         if (hui_ku_controls()) return HUI_START_BUSY;
         task_start();
         return 0;
     }
     if (keys & KEY_2) return task_start_hui_ku(source, HUI_START_OK);
-    return 1; /* KEY3 remains unbound. */
+    if (keys & KEY_3) return first_delivery_start(source);
+    return 1;
 }
 
 uint8_t Key_Press(uint8_t keys)

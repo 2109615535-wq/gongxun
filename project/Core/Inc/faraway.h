@@ -11,6 +11,8 @@
  * C1,id,K,key_number              key=1..4, same as hardware actions
  * C1,id,G,x_mm,y_mm,speed_mm_s     field x/y 0..3000, speed >0
  * C1,id,P,kp_1e4,ki_1e4,kd_1e4    shared angle gains, nonnegative, RAM only
+ * C1,id,H,0_or_1                 seal or start an independent heading trial
+ * HRUN? / HREAD,session,index    query and read a sealed trial
  * C1,id,T,0_or_1                 optional STEER stream; refresh within 6 seconds
  * HIST,epoch,id                  request one confirmed object's HISTORY
  * GET returns INFO and CONTROL. MAP requests a full MAP_SYNC.
@@ -29,6 +31,7 @@ extern volatile uint32_t g_faraway_tx_drop_count;
 
 /* Call after MX_UART5_Init() and Motor_Init(); does not change motor state. */
 bool faraway_init(void);
+void faraway_set_reset_flags(uint32_t flags);
 /* Scheduler tasks. Never call in ISR. */
 void faraway_process(void);
 void faraway_report(void);
@@ -38,9 +41,19 @@ void faraway_task_observe(void);
  * Include START (kind 1) first and END (kind 7) before calling hui_log_end().
  * While active a repeated begin returns 0 and preserves the current run. */
 uint8_t hui_log_begin(uint32_t tick);
+uint8_t hui_log_begin_first(uint32_t tick);
+enum { FIRST_LOG_START = 8, FIRST_LOG_CHANGE, FIRST_LOG_END, FIRST_LOG_PLAN,
+       FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14 };
 uint8_t hui_log_active(void);
 void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size);
 void hui_log_end(void);
+enum {
+    HEADING_IMU_VALID = 1U, HEADING_BASELINE = 2U, HEADING_RESET = 4U,
+    HEADING_VISION_FIX = 8U, HEADING_TIME_GAP = 16U, HEADING_DELTA_LOST = 32U,
+    HEADING_POSE_CORRECTION = 64U
+};
+void heading_log_sample(uint32_t tick, const int64_t counts[4], float yaw, bool imu_valid);
+void heading_log_event(uint32_t tick, uint16_t event);
 /* Forward UART5 RX/error callbacks here from the shared HAL callbacks. */
 void faraway_uart_rx_complete(UART_HandleTypeDef *huart);
 void faraway_uart_error(UART_HandleTypeDef *huart);

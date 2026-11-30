@@ -23,7 +23,7 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 </head>
 <body>
 <main class="app">
-<header><div class="brand"><div class="mark">XY</div><div><div class="eyebrow">RESCUE ROBOT · BENCH TEST</div><h1>视觉任务联调</h1><div class="sub">KEY1 追球 · KEY2 回库对正 · KEY4 停止</div></div></div><div class="actions"><span id="mode-badge" class="badge"><i class="dot"></i><span>遥测监视</span></span><button id="demo" class="quiet">查看演示</button><button id="export" class="quiet" disabled>导出记录</button><button id="sample-open" class="quiet">误差采样</button><button id="steer-open" class="quiet">角度环调参</button><button id="connect" class="primary">连接遥测串口</button></div></header>
+<header><div class="brand"><div class="mark">XY</div><div><div class="eyebrow">RESCUE ROBOT · BENCH TEST</div><h1>视觉任务联调</h1><div class="sub">KEY1 追球 · KEY2 回库对正 · KEY3 权重循环 · KEY4 停止</div></div></div><div class="actions"><span id="mode-badge" class="badge"><i class="dot"></i><span>遥测监视</span></span><button id="demo" class="quiet">查看演示</button><button id="export" class="quiet" disabled>导出记录</button><button id="sample-open" class="quiet">误差采样</button><button id="steer-open" class="quiet">角度环调参</button><button id="connect" class="primary">连接遥测串口</button></div></header>
 <div id="notice" class="notice" role="status" aria-live="polite"></div>
 <section id="steer-panel" class="panel" hidden aria-label="角度环调参">
 <div class="panel-head"><div><h2>角度环调参</h2><div class="mini">追球 / 点选共用一套 PID · 目标值为 0° · ±1° 角度死区</div></div><button id="steer-back" class="quiet">返回场地图</button></div>
@@ -36,10 +36,11 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <div class="steer-meta">白线：目标；青线：实际；橙线：差值；紫线：转向指令。显示最近 20 秒遥测抽样。PID 实际值 = −目标相对方位角：目标在右侧 +10° 时实际值为 −10°，误差为 +10°，输出顺时针修正；这不是 IMU 场地朝向。<br>应用参数立即生效并清除旧积分和差分历史，不启动车辆。停车、KEY1 和更换目标保留参数，断电复位恢复代码默认值。I/D 沿用每个新帧计算的原公式，视觉帧和点选位姿的更新频率可能不同。<br>仅本页发送额外调参遥测；返回场地图后关闭。断开页面不会自动停车。</div>
 </section>
 <div id="monitor-view">
-<section class="panel" style="margin-bottom:18px"><div class="panel-head"><div><h2>普通物块任务</h2><div class="mini">寻找普通物块 → 夹持 → 回己方物资区 → 松爪撤离</div></div><div class="controls"><strong id="task-state">等待任务遥测</strong><button id="task-export" disabled>导出执行历史</button></div></div><div style="padding:14px 20px"><div id="task-reason">—</div><div id="held-object" style="margin-top:8px">夹持记录：等待遥测</div><div id="task-counts" class="mini">夹持看夹爪区 · 回库松爪看 RV3 入仓</div></div></section>
-<section class="panel key2-panel" aria-label="KEY2 回库对正记录">
-<div class="panel-head"><h2>KEY2 回库对正记录</h2><div class="controls"><select id="key2-run" aria-label="选择回库记录"><option value="">暂无记录</option></select><button id="key2-export" disabled>导出本趟 JSONL</button></div></div>
-<div class="key2-content"><strong id="key2-state" role="status">连接串口后按 KEY2 开始</strong><div id="key2-detail" class="mini">对正完成后仍会记录，按 KEY4 结束。等页面收齐后再断电。</div><div id="key2-storage" class="mini" hidden></div>
+<section class="panel" style="margin-bottom:18px"><div class="panel-head"><div><h2 id="task-heading">普通物块任务</h2><div id="task-summary" class="mini">寻找普通物块 → 夹持 → 回己方物资区 → 松爪撤离</div></div><div class="controls"><strong id="task-state">等待任务遥测</strong><button id="task-export" disabled>导出执行历史</button></div></div><div style="padding:14px 20px"><div id="task-reason">—</div><div id="task-plan" class="mini" hidden></div><div id="task-decision" class="mini" hidden></div><div id="held-object" style="margin-top:8px">夹持记录：等待遥测</div><div id="task-counts" class="mini">夹持看夹爪区 · 回库松爪看 RV3 入仓</div><div id="reset-status" class="mini">主控复位标志：等待主控</div></div></section>
+<section class="panel key2-panel" aria-label="KEY2 与 KEY3 运行记录">
+<div class="panel-head"><h2>KEY2 回库 / KEY3 转运记录</h2><div class="controls"><select id="key2-run" aria-label="选择回库记录"><option value="">暂无记录</option></select><button id="key2-export" disabled>导出本趟 JSONL</button></div></div>
+<div class="key2-content"><strong id="key2-state" role="status">连接串口后按 KEY2 开始</strong><div id="key2-detail" class="mini">KEY2 按 KEY4 结束记录。KEY3 在完成、保护停车或按 KEY4 后封存。等页面收齐后再断电。</div><div id="key2-storage" class="mini" hidden></div>
+<details id="key3-lower-diag" hidden><summary>KEY3 下视明细</summary><pre id="key3-lower-diag-text"></pre></details>
 <div id="key2-replay" class="key2-replay" hidden><div><svg id="key2-trails" viewBox="0 0 350 280" role="img" aria-label="纯里程推算和视觉修位后轨迹"></svg><div class="mini key2-legend"><span class="key2-odom">橙线 · 纯里程推算</span><span class="key2-corrected">青线 · 视觉修位后</span></div></div><ol id="key2-steps" aria-label="回库阶段及耗时"></ol></div></div>
 </section>
 <section class="stats" aria-label="接收概况">
@@ -49,8 +50,10 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <div class="stat"><div class="label">坐标状态</div><div id="valid-value" class="value small">暂无坐标</div><div id="valid-detail" class="detail">未知位置不绘制为原点</div></div>
 </section>
 <section class="panel" style="margin-bottom:18px"><div class="panel-head"><div><h2>场地坐标 · 物块记忆</h2><div class="mini">300 × 300 cm · 左下角为原点 · X 向右 / Y 向上 · 编码器位移 + IMU 朝向</div></div><div class="controls"><label><input type="checkbox" id="field-circles"> 显示测量参考圈</label><label><input type="checkbox" id="field-history" checked> 显示选中物块历史</label><button id="field-clear" class="quiet">清除轨迹（仅页面）</button></div></div>
-<div class="remote-controls"><label>行驶速度 <input id="goto-speed" type="number" min="0.1" step="0.1" value="50"> cm/s</label><button id="remote-key1" disabled>KEY1 · 启动追球</button><button id="remote-key2" disabled>KEY2 · 回库对正</button><button id="remote-key3" disabled>KEY3 · 未绑定</button><button id="remote-key4" class="stop-key" disabled>KEY4 · 立即停机 / 松爪</button></div><div class="remote-status"><strong id="control-status">连接新版主控后，点击场地图直接行驶</strong><div id="nav-target">目标位置：—</div><div class="mini">点击场地内切换为坐标目标；完全复用追球方向 PID，从开始就按设定速度边前进边转向，到位 2 cm 内锁定停车；加减速渐变和末端减速已停用，轮速/PWM 限制 90%，车体速度与转速无固定上限。KEY1–4 与实体按键一致。无线 KEY4 到达主控才生效，实体 KEY4 可直接停机。断开网页不会自动停车。</div></div>
-<div id="field-layout"><svg id="field-svg" viewBox="0 0 360 360" role="img" aria-label="场地、小车轨迹与时间对齐后的物块坐标"><g id="field-drawing" pointer-events="none"></g><rect id="field-hit" x="30" y="30" width="300" height="300" fill="transparent" pointer-events="all"/></svg><div id="field-info"><strong id="field-state">等待场地遥测 V4–V8</strong><p id="field-pose">小车：—</p><p id="field-imu">IMU：等待数据</p><p id="field-observed">观测时车位：—</p><p id="field-origin">起点由固件提供</p><p id="field-extrinsic">视觉原点偏移：—</p><p id="field-targets">物块：—</p><div class="mini">摆好车后上电或复位，朝图片上方；第一帧 IMU 定为 0°，顺时针为正。手推测试不按 KEY1、不点击场地，车轮须贴地滚动；抬车或滑移无法由编码器测出。<br>青线：小车轨迹；绿/黑/橙/浅蓝表示物块类别，淡色虚线表示过期历史。物块使用观测时的车位转换，历史点留在原场地坐标。<br>测量参考圈半径 = 4 + 0.05 × 距离(cm)。连续 3 个观测帧确认新编号，正式地图记录整场保留。圆点为滤波地图位置，十字为当前原始观测。下方可选择物块查看最近 8 次观测。减速带为示意。</div></div></div></section>
+<div class="remote-controls"><label>行驶速度 <input id="goto-speed" type="number" min="0.1" step="0.1" value="50"> cm/s</label><button id="remote-key1" disabled>KEY1 · 启动追球</button><button id="remote-key2" disabled>KEY2 · 回库对正</button><button id="remote-key3" disabled>KEY3 · 权重循环</button><button id="remote-key4" class="stop-key" disabled>KEY4 · 立即停机 / 松爪</button></div><div class="remote-status"><strong id="control-status">连接新版主控后，点击场地图直接行驶</strong><div id="nav-target">目标位置：—</div><div class="mini">点击场地内切换为坐标目标；完全复用追球方向 PID，从开始就按设定速度边前进边转向，到位 2 cm 内锁定停车；加减速渐变和末端减速已停用，轮速/PWM 限制 90%，车体速度与转速无固定上限。KEY1–4 与实体按键一致。无线 KEY4 到达主控才生效，实体 KEY4 可直接停机。断开网页不会自动停车。</div></div>
+<div class="remote-controls"><button id="heading-start" disabled>开始航向记录</button><button id="heading-stop" disabled>停止并导出</button><span id="heading-state" class="mini">等待支持航向试验的主控</span></div>
+<div class="mini" id="heading-status" role="status">停车后导出。记录从本次首个编码器采样点计零。</div>
+<div id="field-layout"><svg id="field-svg" viewBox="0 0 360 360" role="img" aria-label="场地、小车轨迹与时间对齐后的物块坐标"><g id="field-drawing" pointer-events="none"></g><rect id="field-hit" x="30" y="30" width="300" height="300" fill="transparent" pointer-events="all"/></svg><div id="field-info"><strong id="field-state">等待场地遥测 V4–V8</strong><p id="field-pose">小车：—</p><p id="field-imu">IMU：等待数据</p><p id="field-observed">观测时车位：—</p><p id="field-origin">起点由固件提供</p><p id="field-extrinsic">视觉原点偏移：—</p><p id="field-targets">物块：—</p><div class="mini">摆好车后上电或复位，朝图片上方；第一帧 IMU 定为 0°，顺时针为正。手推测试不按 KEY1、不点击场地，车轮须贴地滚动；抬车或滑移无法由编码器测出。<br>青线：小车轨迹；绿/黑/橙/浅蓝表示物块类别，淡色虚线表示过期历史。物块使用观测时的车位转换，历史点留在原场地坐标。<br><span id="field-map-help">编号模式显示滤波位置与测量参考圈。扇形模式显示上摄覆盖范围和主控保存的物块位置。</span>减速带为示意。</div></div></div></section>
 <div class="layout">
 <section class="panel"><div class="panel-head"><div><h2>车体 XY 平面</h2><div class="mini">X 向右为正 · Y 向前为正 · 单位 cm · 等比例坐标轴</div></div><div class="controls"><select id="range" aria-label="坐标显示范围"><option value="100">近场 · 100 cm</option><option value="200">中场 · 200 cm</option><option value="400">远场 · 400 cm</option></select><button id="fit">适配目标</button></div></div>
 <div class="canvas-wrap"><canvas id="plot" aria-label="以小车标定原点为零点的目标位置图"></canvas><div id="empty" class="empty-overlay"><strong>等待上摄像头观测</strong><span>连接遥测串口后，目标将在这里出现</span></div></div>
@@ -75,7 +78,7 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <div class="mini">单个普通物块 in_roi=1 时立即夹持、四轮减速停车，记录物块类别；之后 in_roi=0 或视觉丢帧不清除记录、不松开。KEY4 立即停车并松开、清除记录；网页按键与实体按键一致。</div></div></section>
 <section class="panel" style="margin-top:18px" aria-label="物块地图历史"><div class="panel-head"><div><h2>物块地图 · 历史位置</h2><div id="map-sync" class="mini">等待主控地图记录</div></div><div class="controls"><select id="map-select" aria-label="选择物块查看历史" disabled></select><button id="history-refresh" hidden disabled>刷新历史</button><button id="map-sync-button" disabled>重新同步地图</button><button id="map-export" disabled>导出物块地图</button></div></div>
 <div id="map-detail">记录保存在主控，刷新页面后分批重新同步。</div><div class="map-history-wrap"><table class="map-table"><thead><tr><th>观测距今</th><th>X / cm</th><th>Y / cm</th><th>位置状态</th></tr></thead><tbody id="map-history-body"></tbody></table></div>
-<div class="plot-footer">最近 8 次关联到该正式编号的原始场地坐标。地图位置为滤波估计，仍受里程计、标定和视觉误差影响。</div></section>
+<div id="legacy-map-note" class="plot-footer">最近 8 次关联到该正式编号的原始场地坐标。地图位置为滤波估计，仍受里程计、标定和视觉误差影响。</div></section>
 <details class="panel raw"><summary>原始遥测与诊断</summary><pre id="raw">等待 UART5 遥测……</pre></details>
 <div class="footnote"><span>原点取自视觉标定约定，不自动等同于车头或夹爪。物块位置通常对应可见贴地边缘。视觉帧内编号是本帧序号；#编号是主控场地关联ID，序编号表示未关联。</span><span id="footer">本地页面 · 双向串口控制 · 场地点选行驶</span></div>
 <section id="sample-panel" class="panel" aria-label="固定物块误差采样">
@@ -106,9 +109,36 @@ const VisionXY = (() => {
     60:[61],61:[62],62:[63],63:[68,70],64:[65],65:[69],68:[64],
     69:[66,71],71:[72],72:[73],73:[30]
   };
+  const key2PublicStages={0:'KEY4 停车',80:'回库初始化',81:'按地图接近',82:'按视觉修位并接近',83:'末端原地转正',
+    84:'停车确认',85:'原地扫描一圈',86:'回库对正完成',87:'保护停车',90:'回库失败'};
   taskNames[80]='KEY2 · 物资区进场对正';
+  const firstStages={100:'首送初始化',101:'选一绿',102:'接近旧方位',103:'实时追绿',
+    104:'核对单绿',105:'放弃旧方位',106:'回物资区对正',107:'送入并释放',108:'直退 35 cm',109:'掉头',110:'空载搜索',
+    201:'按权重选物',202:'按方位接近',203:'实时追物',204:'核实只带一块',205:'放弃或重选',
+    206:'回目标库对正',207:'送入并释放',208:'直退 35 cm',209:'掉头',210:'空载扫描'};
+  const firstLegacyStages={...firstStages,108:'直退复核',208:'直退复核'};
+  Object.assign(taskNames,firstStages);
+  const firstReasons=['任务开始','按可行去回程选路','看见可追物块','复看接物口','确认只带一块',
+    '旧方位连续三帧复看为空','无安全路线','等待可用上视','等待可用下视','通道或转弯净空不足',
+    '下摄接物口有蓝块，停推复看','载荷类别或数量待核','下摄连续确认掉块','车位或 IMU 不可用',
+    '缺独立库口法线证据','缺实测送入或退出行程','位置、法线角或轮速不满足',
+    '对正与送入通道通过','到达释放位置，直退复核','交付待核','确认本趟物块入区并脱离',
+    '首送完成，掉头停稳','KEY4 急停中断','本趟超时','回库子任务保护或扫视失败','等待后退净空证据','目标丢失，停车复看',
+    '回库对正完成，按当前车头方向直推','直推试跑到位，停车待核',
+    '首绿已送达，退出停稳，开始第二趟','目标及目的库重新选择','继续当前路线',
+    '已短退，等待本次物块入区及空口证据','缺少可比较的释放前库内观测',
+    '在错误库区发现疑似本次物块','两趟均确认交付，掉头停稳','剩余时间不足',
+    '已松爪，按 50 cm/s 直退 35 cm','已退 35 cm，开始掉头','首趟已掉头，开始第二趟','两趟动作完成',
+    '回库途中检测到空口，闭爪倒退 15 cm','已退 15 cm，停车用新下视帧复看',
+    '复看确认目标在爪内，继续回库','复看确认空爪，松开重新找物',
+    '已掉头，重新按权重选物','搜索结束，未找到可达目标','已发夹紧指令，停车等待 300 ms',
+    '夹爪区有异类物块，正在横移避让','已横移，等待新下视确认夹爪区','避让后需要重新选物'];
+  const firstOutcomes=['运行中','首送成功','保护停车','交付待核','KEY4 中断'];
+  const firstRoutes=['无路','直达','左绕','右绕','换绿'];
+  const taskName=mission=>(mission.key2?key2PublicStages[mission.step]:taskNames[mission.step])??mission.step;
+  const isTaskStep=step=>Object.hasOwn(taskNames,step)||Object.hasOwn(key2PublicStages,step);
   const targetStyle = kind => {const fill=['#aab8bd','#59dc82','#111111','#ff9b47','#69cfff','#f46b78','#f46b78','#69aaff','#69aaff'][kind]||'#aab8bd';return {fill,stroke:kind===2?'#dce5e8':fill,text:kind===2?'#dce5e8':fill};};
-  const targetLabel = o => o.track_id?'#'+o.track_id:'序'+o.id;
+  const targetLabel = o => o.sector?kinds[o.kind]:o.track_id?'#'+o.track_id:'序'+o.id;
   const targetKey = o => o.track_id?'T'+o.track_id:'F'+o.id;
   const flag = n => n===0 || n===1;
   const uint = n => Number.isInteger(n) && n>=0 && n<=4294967295;
@@ -118,7 +148,7 @@ const VisionXY = (() => {
     return crc;
   }
   const binaryFormat='uart5-bin-v1', binaryPayloadLimit=448, binaryEncodedLimit=462;
-  const packetNames=['','LIVE','EVENT','TRACK','HISTORY','INFO','STATS','STEER','ACK','CONTROL','ERROR','MAP_SYNC','KEY2_META','KEY2_CHUNK'];
+  const packetNames=['','LIVE','EVENT','TRACK','HISTORY','INFO','STATS','STEER','ACK','CONTROL','ERROR','MAP_SYNC','KEY2_META','KEY2_CHUNK','HEADING_META','HEADING_CHUNK'];
   const visionFaults=['rv3_observation','waiting_rv3','invalid_packet','uart_error','vision_timeout','upper_unavailable'];
   const errorNames=['','TASK_CONTROL','CONTROL_CRC','CONTROL_FORMAT','RX_LOST','LINE','HIST_UNAVAILABLE'];
   function binaryError(message,code='format'){return Object.assign(new Error(message),{code});}
@@ -163,9 +193,9 @@ const VisionXY = (() => {
     finish(){requireWire(this.offset===this.view.byteLength,'遥测类型长度不匹配');}
   }
   function readMission(r){
-    const step=r.u8(),reason=r.u8();
-    requireWire(Object.hasOwn(taskNames,step)&&reason<=24,'无效任务状态');
-    return {step,reason};
+    const step=r.u8(),rawReason=r.u8(),reason=rawReason&0x7f;
+    requireWire(isTaskStep(step)&&reason<=24,'无效任务状态');
+    return rawReason&0x80?{step,reason,key2:true}:{step,reason};
   }
   function readObservation(r,upper){
     const frame=r.u32(),sampleAge=r.u32(),status=r.u8(),bits=r.u8(),count=r.u8();
@@ -254,8 +284,121 @@ const VisionXY = (() => {
     '进入停车位置容差','位置、方位及车速已稳定','航向不可用','危险物保护','按下 KEY4','有其他任务运行中',
     '起始车位不可用','车速或中心方位尚未达标','位姿连续段已改变','观测顺序回退','KEY4 正按下'];
   const key2Outcome=['运行中由 KEY4 中止','进场对正完成','启动被拒绝','触发保护，任务结束'];
+  const key2PublicReasons=[...key2Reasons,'末端连续 800 ms 无可用视觉','扫描一圈未取得己方物资区坐标','等待末端视觉方位','正在原地扫描'];
+  const key2PublicOutcomes=[key2Outcome[0],'回库对正完成',key2Outcome[2],'回库失败 / 保护停车'];
+  function key2Labels(run){
+    return run.meta.schema_version===2?
+      {stages:key2PublicStages,reasons:key2PublicReasons,outcomes:key2PublicOutcomes}:
+      {stages:key2Stages,reasons:key2Reasons,outcomes:key2Outcome};
+  }
+  function key2Result(run,end){
+    if(end?.type!=='END')return null;
+    if(run.meta.schema_version===3){
+      const outcome=firstOutcome(end);
+      const reason=firstReasons[end.reason];
+      const result=outcome===reason?outcome:outcome+' · '+reason;
+      return end.record_version===4?result+' · 已松爪 '+end.released_count+' 次':result;
+    }
+    const {stages,reasons,outcomes}=key2Labels(run);
+    if(run.meta.schema_version===2&&end.outcome===3&&(end.stage===87||end.stage===90)){
+      return stages[end.stage]+' · '+(reasons[end.reason]??end.reason);
+    }
+    return outcomes[end.outcome]??null;
+  }
+  function firstOutcome(row){
+    if(row.outcome===1 && row.record_version===4)return '循环转运完成';
+    if(row.outcome===1 && row.record_version===3)return '两趟动作完成';
+    if(row.outcome===1 && row.delivered===2)return '两趟成功';
+    return firstOutcomes[row.outcome];
+  }
+  // CHUNK records carry their own lengths, so they can arrive before META.
+  function readKey2TerminalFields(r,data){
+    if(r.view.byteLength-r.offset===8){
+      data.terminal_lost_ms=r.u32();
+      data.scan_angle_deg=r.f32();
+    }
+  }
   const encoderCountsPerTurn=40810, wheelDiameterCm=6, encoderCountsFor1000=543170;
+  function wheelLateralDeltaCm(wheels,scale){
+    const [m1,m2,m3,m4]=wheels.map(w=>w.encoder_delta*Math.PI*wheelDiameterCm/encoderCountsPerTurn);
+    return (-m1+m2-m3+m4)*scale/4;
+  }
+  function readKey3Lower(r){
+    const name=kind=>['空口','绿块','黑块','橙块','蓝块'][kind]??kinds[kind]??'未知或混合';
+    const statuses=['ok','empty','stale','fault','overflow'],votes=['未计票','目标匹配','空口'];
+    const latest={frame_id:r.u32(),age_ms:r.u32()};
+    const row={type:'LOWER_DIAG',latest,trip:r.u16(),stage:r.u8(),reason:r.u8(),target_kind:r.u8(),
+      match_count:r.u8(),empty_count:r.u8(),frames:[]};
+    const status=r.u8(),flags=r.u8(),count=r.u8();
+    requireWire(r.u16()===0&&status<statuses.length&&flags<=15&&count<=3&&
+      Object.hasOwn(firstStages,row.stage)&&row.reason<firstReasons.length&&row.match_count<=3&&
+      row.empty_count<=3,'KEY3 下视记录格式错误');
+    Object.assign(latest,{status:statuses[status],ready:!!(flags&1),available:!!(flags&2),
+      fresh:!!(flags&4),blue_latched:!!(flags&8)});
+    if(latest.age_ms===4294967295)latest.age_ms=null;
+    row.target_name=row.target_kind?name(row.target_kind):null;
+    for(let i=0;i<count;i++){
+      const frame={frame_id:r.u32(),age_ms:r.u32(),mouth_kind:r.u8(),objects:[]};
+      const n=r.u8(),inWindow=r.u8(),vote=r.u8();
+      requireWire(n<=12&&inWindow<=1&&vote<votes.length&&frame.mouth_kind<=9,'KEY3 下视帧格式错误');
+      Object.assign(frame,{mouth_name:name(frame.mouth_kind),in_window:!!inWindow,vote,vote_name:votes[vote]});
+      for(let j=0;j<n;j++){
+        const f=r.u8(),x=r.i16(),y=r.i16(),kind=f&15,hasXY=!!(f&64);
+        requireWire(kind<=9,'KEY3 下视目标类别无效');
+        frame.objects.push({kind,kind_name:name(kind),in_roi:!!(f&16),in_safety_zone:!!(f&32),
+          x_cm:hasXY?x:null,y_cm:hasXY?y:null,distance_valid:!!(f&128)});
+      }
+      row.frames.push(frame);
+    }
+    return row;
+  }
   function readKey2Record(kind,r){
+    if(kind===14)return readKey3Lower(r);
+    if(kind===12){
+      const data={type:'DECISION',frame:r.u32(),old_frame:r.u32(),q:1,redirect_ratio:1.20};
+      for(const k of 'old_x old_y new_x new_y old_s new_s old_p new_p old_weight new_weight old_out_cm new_out_cm old_back_cm new_back_cm'.split(' '))data[k]=r.f32();
+      for(const k of 'stage reason old_kind new_kind old_zone new_zone old_origin new_origin old_route new_route old_value new_value old_return_route new_return_route'.split(' '))data[k]=r.u8();
+      data.trip=r.u16()||2; // Older firmware left the field at zero.
+      requireWire(data.trip>=2&&data.stage>=201&&data.stage<=210&&data.new_kind>=1&&data.new_kind<=3,'KEY3 选物记录格式错误');
+      return data;
+    }
+    if(kind===13){
+      const data={type:'DELIVERY',baseline_frame:r.u32(),upper_frame:r.u32(),lower_frame:r.u32(),
+        release_tick:r.u32(),release_x:r.f32(),release_y:r.f32()};
+      for(const k of 'stage reason trip target_kind zone_kind baseline old_count upper_votes empty_votes wrong_zone'.split(' '))data[k]=r.u8();
+      requireWire(r.u16()===0&&Object.hasOwn(firstStages,data.stage)&&(data.trip===1||data.trip===2),'KEY3 入区记录格式错误');
+      return data;
+    }
+    if(kind===11){
+      const stage=r.u8(),next_kind=r.u8(),next={x:r.i16(),y:r.i16()},goal={x:r.i16(),y:r.i16()};
+      requireWire(Object.hasOwn(firstStages,stage)&&next_kind<=4,'KEY3 规划记录格式错误');
+      return {type:'PLAN',stage,next_kind,next,goal};
+    }
+    if(kind>=8&&kind<=10){
+      const data={type:{8:'START',9:'FIRST',10:'END'}[kind],first_delivery:true};
+      for(const k of 'from stage reason outcome source stop_source team substage route cargo evidence upper_frame lower_frame upper_age_ms lower_age_ms dock_age_ms origin release_state dock_frame'.split(' '))data[k]=r.u32();
+      for(const k of 'x y yaw green_x green_y blue_right blue_forward dock_error vision_bearing'.split(' '))data[k]=r.f32();
+      const tail=r.view.byteLength-r.offset;
+      if(tail===4||tail===8){
+        for(const k of ['trip','target_kind','zone_kind'])data[k]=r.u8();
+        const count=r.u8();
+        if(tail===8){
+          data.record_version=r.u8();
+          const tripHigh=r.u8(),releasedHigh=r.u8(),reserved=r.u8();
+          requireWire(reserved===0&&(data.record_version===4||
+            (data.record_version===3&&tripHigh===0&&releasedHigh===0)),'KEY3 记录版本无效');
+          data.trip+=tripHigh*256;
+          data.released_count=count+releasedHigh*256;
+        }else data.delivered=count;
+        const countsValid=data.record_version===4?data.trip>=1&&data.released_count<=data.trip:
+          (data.trip===1||data.trip===2)&&count<=2;
+        requireWire(countsValid&&data.target_kind<=3&&data.zone_kind<=8,
+          'KEY3 趟次、目标或库区无效');
+      }
+      requireWire(Object.hasOwn(firstStages,data.stage)&&data.reason<firstReasons.length&&
+        data.outcome<firstOutcomes.length&&data.route<firstRoutes.length&&data.team<=1,'首送记录格式错误');
+      return data;
+    }
     if(kind===3){
       const data={type:'FIX',frame:r.u32(),obs_tick:r.u32(),x_mm:r.i16(),y_mm:r.i16(),angle:r.i16()/100,yaw:r.i16()/100};
       const predX=r.i16(),predY=r.i16(),fixX=r.i16(),fixY=r.i16(),beforeX=r.i16(),beforeY=r.i16();
@@ -274,6 +417,7 @@ const VisionXY = (() => {
       requireWire(r.i16()===0,'KEY2 NAV 结尾无效');
       if(data.imu_age===65535)data.imu_age=null;
       if(data.obs_age_ms===65535)data.obs_age_ms=null;
+      readKey2TerminalFields(r,data);
       return data;
     }
     if(kind===6){
@@ -283,6 +427,7 @@ const VisionXY = (() => {
       data.wheels=motorOrder.map((motor,i)=>({motor,target:targets[i],target_counts_s:targets[i]*encoderCountsFor1000/1000,encoder_delta:counts[i],
         measured_cm_s:data.dt_ms?counts[i]*cmPerCount*1000/data.dt_ms:null}));
       const [m1,m2,m3,m4]=counts.map(count=>count*cmPerCount);
+      // Keep the legacy value for comparisons with cached CHUNK records received before START.
       data.body_delta_x_cm=(-m1+m2-m3+m4)*.952092/4;
       data.body_delta_y_cm=(m1+m2+m3+m4)*1.028666/4;
       return data;
@@ -296,6 +441,7 @@ const VisionXY = (() => {
       for(const key of group.split(' '))data[key]=r[read]();
     }
     if(type==='START')data.firmware_version=r.u32();
+    if(type==='STEP'||type==='END')readKey2TerminalFields(r,data);
     return data;
   }
   function readBinaryPayload(type,r,tick){
@@ -306,13 +452,28 @@ const VisionXY = (() => {
       case 4:return readTrack(r,true);
       case 5:{
         const epoch=r.u32(),origin=r.pose(),extrinsic=r.pose(),capabilities=r.u16();
-        requireWire(epoch>0,'无效配置 epoch');return {epoch,origin,extrinsic,capabilities};
+        requireWire(epoch>0,'无效配置 epoch');
+        const data={epoch,origin,extrinsic,capabilities};
+        if(r.view.byteLength-r.offset===4)data.reset_flags=r.u32();
+        return data;
       }
       case 6:{
         const epoch=r.u32(),revision=r.u32(),unmapped=r.u32(),count=r.u8();
         requireWire(epoch>0&&count<=48,'无效地图诊断');
-        return {epoch,revision,unmapped,count,rx:r.u32(),bad:r.u32(),uart_errors:r.u32(),drops:r.u32(),tx:r.u32(),
+        const stats={epoch,revision,unmapped,count,rx:r.u32(),bad:r.u32(),uart_errors:r.u32(),drops:r.u32(),tx:r.u32(),
           coalesced:r.u32(),event_overflow:r.u32(),uart5_errors:r.u32(),tx_high_water:r.u16()};
+        if(r.offset<r.view.byteLength){
+          const half_deg=r.u8(),inner_cm=r.u8(),outer_cm=r.u8(),frame=r.u32(),captured_ms=r.u32(),dropped=r.u32();
+          const observed=r.u8(),n=r.u8(),first_current=r.u8(),points=[];
+          requireWire(half_deg>0&&half_deg<90&&inner_cm<outer_cm&&n<=48&&first_current<=n&&flag(observed),'无效扇形地图');
+          for(let i=0;i<n;i++){
+            const flags=r.u8(),kind=flags&127;
+            requireWire(kind>=1&&kind<=4,'无效物块类型');
+            points.push({kind,x:r.i16()/10,y:r.i16()/10,in_safety_zone:!!(flags&128),historical:i<first_current});
+          }
+          stats.sector={half_deg,inner_cm,outer_cm,frame,captured_ms,dropped,observed:!!observed,points};
+        }
+        return stats;
       }
       case 7:{
         const source=r.u8(),age=r.u32(),data={tick,source,age_ms:source?age:null};
@@ -322,7 +483,7 @@ const VisionXY = (() => {
       }
       case 8:{
         const id=r.u32(),status=r.u8(),step=r.u8();
-        requireWire(status<=4&&Object.hasOwn(taskNames,step),'无效命令确认');return {id,status,step};
+        requireWire(status<=4&&isTaskStep(step),'无效命令确认');return {id,status,step};
       }
       case 9:{
         const hasId=r.u8(),id=hasId?r.u32():null,status=hasId?r.u8():0,hasGoto=r.u8();
@@ -345,7 +506,7 @@ const VisionXY = (() => {
       case 12:{
         const boot_id=r.u32(),session_id=r.u32(),next_seq=r.u32(),dropped=r.u32(),start_tick=r.u32(),end_tick=r.u32(),
           buffered_count=r.u16(),flags=r.u8(),schema_version=r.u8();
-        requireWire(flags<=2&&schema_version===1&&dropped<=next_seq&&buffered_count<=next_seq&&
+        requireWire(flags<=2&&(schema_version===1||schema_version===2||schema_version===3)&&dropped<=next_seq&&buffered_count<=next_seq&&
           (session_id>0||(!next_seq&&!flags)),'无效 KEY2 会话头');
         return {boot_id,session_id,next_seq,dropped,start_tick,end_tick,buffered_count,active:flags===1,sealed:flags===2,schema_version};
       }
@@ -361,6 +522,25 @@ const VisionXY = (() => {
           fields.finish();previous=seq;
         }
         return {boot_id,session_id,request_start,scan_next,records};
+      }
+      case 14:{
+        const session=r.u32(),start_tick=r.u32(),end_tick=r.u32(),dropped_records=r.u32(),missing_samples=r.u32(),
+          stored=r.u16(),capacity=r.u16(),state=r.u8(),sample_period_ms=r.u8(),counts_per_rev=r.u32(),
+          wheel_diameter_cm=r.f32(),wheel_x_cm=r.f32(),wheel_y_cm=r.f32(),lateral_scale=r.f32(),forward_scale=r.f32();
+        requireWire(state<=2&&((state===0)===(session===0))&&stored<=capacity&&sample_period_ms>0&&
+          [counts_per_rev,wheel_diameter_cm,wheel_x_cm,wheel_y_cm,lateral_scale,forward_scale].every(v=>v>0),'无效航向记录状态');
+        return {session,start_tick,end_tick,dropped_records,missing_samples,stored,capacity,state,sample_period_ms,
+          counts_per_rev,wheel_diameter_cm,wheel_x_cm,wheel_y_cm,lateral_scale,forward_scale};
+      }
+      case 15:{
+        const session=r.u32(),start=r.u16(),count=r.u8(),records=[];
+        requireWire(session>0&&count>=1&&count<=12,'无效航向记录区间');
+        for(let i=0;i<count;i++){
+          const tick=r.u32(),wheel_counts=Array.from({length:4},()=>r.i16()),yaw=r.i16(),flags=r.u16();
+          requireWire(flags<=127&&Math.abs(yaw)<=18000,'无效航向记录');
+          records.push({tick,wheel_counts,imu_yaw_deg:flags&1?yaw/100:null,flags});
+        }
+        return {session,start,records};
       }
       default:throw binaryError('未知遥测类型');
     }
@@ -648,18 +828,18 @@ const VisionXY = (() => {
     rows(endReason){
       const states=[...this.events].sort((a,b)=>a.time-b.time);
       if(this.seed&&(!states.length||this.seed.time<states[0].time))states.unshift(this.seed);
-      const transitions=states.filter((s,i)=>!i||s.step!==states[i-1].step||s.reason!==states[i-1].reason);
+      const transitions=states.filter((s,i)=>!i||s.step!==states[i-1].step||s.reason!==states[i-1].reason||s.key2!==states[i-1].key2);
       return transitions.map((start,i)=>{
         const next=transitions[i+1];
         let result=next?'未确认':endReason?'未确认':'执行中',detail=endReason||'耗时截至最后一帧';
-        if(next&&start.step===next.step){
+        if(next&&start.step===next.step&&start.key2===next.key2){
           result=next.reason?'状态变化':'恢复';detail=taskReasons[next.reason];
         }else if(next&&nextTask[start.step]){
           [result,detail]=taskOutcome(start.step,next);
         }else if(next){
           result='状态变化';detail=taskReasons[next.reason];
         }
-        return {step:start.step,reason:start.reason,tick:start.tick,
+        return {step:start.step,reason:start.reason,...(start.key2?{key2:true}:{}),tick:start.tick,
           elapsedMs:Math.max(0,(next?.time??this.time)-start.time),result,detail};
       });
     }
@@ -671,7 +851,7 @@ const VisionXY = (() => {
     get hasRows(){return !!(this.archive.length||this.events.length||this.seed&&this.seed.step);}
     csv(){
       const head=['任务号','步骤','起始 tick(ms)','原因代码','当前原因','观测耗时（秒）','结果','结束说明'];
-      const rows=[head,...[...this.archive,...this.rows()].map(r=>[r.step,taskNames[r.step],r.tick,r.reason,taskReasons[r.reason],(r.elapsedMs/1000).toFixed(3),r.result,r.detail])];
+      const rows=[head,...[...this.archive,...this.rows()].map(r=>[r.step,taskName(r),r.tick,r.reason,taskReasons[r.reason],(r.elapsedMs/1000).toFixed(3),r.result,r.detail])];
       return rows.map(row=>row.map(value=>'"'+String(value).replace(/"/g,'""')+'"').join(',')).join('\r\n')+'\r\n';
     }
   }
@@ -681,6 +861,7 @@ const VisionXY = (() => {
     if(kind==='K'){if(args.length!==1||!Number.isInteger(args[0])||args[0]<1||args[0]>4)throw Error('无效按键');}
     else if(kind==='G'){if(args.length!==3||!args.every(Number.isFinite)||args[0]<0||args[0]>300||args[1]<0||args[1]>300||args[2]<0.1||args[2]*10>4294967295)throw Error('无效坐标或速度');args=args.map(n=>Math.round(n*10));}
     else if(kind==='P'){if(args.length!==3||!args.every(n=>Number.isFinite(n)&&n>=0&&n*10000<=4294967295))throw Error('PID 参数应为非负有限数，最多4位小数');args=args.map(n=>Math.round(n*10000));}
+    else if(kind==='H'){if(args.length!==1||![0,1].includes(args[0]))throw Error('无效航向记录指令');}
     else if(kind==='T'){if(args.length!==1||![0,1].includes(args[0]))throw Error('无效调参订阅');}
     else throw Error('未知指令');
     const body=['C1',id,kind,...args].join(',');return body+'*'+crc16(body).toString(16).padStart(4,'0')+'\n';
@@ -721,7 +902,7 @@ const VisionXY = (() => {
   }
   class MapMemory {
     constructor(){this.clear();}
-    clear(){this.epoch=null;this.entries=new Map();this.total=0;this.unmapped=0;this.lastTick=null;this.updated=0;this.field=null;}
+    clear(){this.sector=null;this.sectorReceived=0;this.epoch=null;this.entries=new Map();this.total=0;this.unmapped=0;this.lastTick=null;this.updated=0;this.field=null;}
     clock(tick){const reset=this.lastTick!==null&&((tick-this.lastTick)>>>0)>=0x80000000;if(reset)this.clear();this.lastTick=tick;return reset;}
     accept(p,now,wireMs){
       let reset=this.clock(p.tick);
@@ -740,6 +921,7 @@ const VisionXY = (() => {
     }
     binaryUpdate(packet,tick,now,wireMs,withHistory=false){
       this.binaryEpoch(packet.epoch);
+      if(packet.sector){this.sector=packet.sector;this.sectorReceived=now-((tick-packet.sector.captured_ms)>>>0)-wireMs;}
       if(this.revision===null||((packet.revision-this.revision)>>>0)<0x80000000){
         this.revision=packet.revision;this.total=packet.count;this.unmapped=packet.unmapped;
       }
@@ -929,7 +1111,7 @@ const VisionXY = (() => {
         uart5_sequence_gap_packets:run.uart5_sequence_gap_packets,uart5_crc_errors:run.uart5_crc_errors,
         sequence_conflicts:run.sequence_conflicts,unavailable_reason:run.unavailable||null,
         total_ms:run.meta.sealed?(run.meta.end_tick-run.meta.start_tick)>>>0:null,
-        final_result:end?.type==='END'?key2Outcome[end.outcome]??null:null};
+        final_result:key2Result(run,end)};
     }
     save(run){
       const {revision,...header}=run;
@@ -945,6 +1127,25 @@ const VisionXY = (() => {
   }
   function key2Details(run,records){
     const timeline=[],corrected=[],odometry=[],fixes=[];
+    if(run.meta.schema_version===3){
+      let step=null;
+      for(const r of records){
+        if(r.first_delivery){
+          const relative_ms=(r.tick-run.meta.start_tick)>>>0;
+          corrected.push({x_cm:r.x,y_cm:r.y});
+          if(step)step.duration_ms=relative_ms-step.relative_ms;
+          const reason=firstReasons[r.reason]+(r.substage?' · KEY2 '+r.substage:'')+
+            (r.route?' · '+firstRoutes[r.route]:'')+
+            (r.zone_kind?' · '+kinds[r.zone_kind]:'');
+          step={to:r.stage,stage:(r.record_version>=3?firstStages:firstLegacyStages)[r.stage],
+            reason,relative_ms,...(r.trip?{trip:r.trip}:{})};
+          timeline.push(step);
+          if(r.type==='END')step.duration_ms=0;
+        }else if(r.type==='NAV')corrected.push({x_cm:r.x,y_cm:r.y});
+      }
+      return {timeline,corrected,odometry,fixes};
+    }
+    const {stages,reasons}=key2Labels(run);
     const relative=tick=>(tick-run.meta.start_tick)>>>0;
     const start=run.records.get(0);
     const yawOffset=start?.type==='START'?(start.yaw-start.odom_yaw)*Math.PI/180:0;
@@ -955,8 +1156,10 @@ const VisionXY = (() => {
       if(r.type==='STEP'||r.type==='END'){
         if(step)step.duration_ms=at-step.relative_ms;
         if(r.type==='STEP'){
-          step={seq:r.seq,relative_ms:at,from:r.from,to:r.to,stage:key2Stages[r.to]??r.to,
-            reason:key2Reasons[r.reason]??r.reason,action:key2Actions[r.action]??r.action};
+          step={seq:r.seq,relative_ms:at,from:r.from,to:r.to,stage:stages[r.to]??r.to,
+            reason:reasons[r.reason]??r.reason,action:key2Actions[r.action]??r.action};
+          if(run.meta.schema_version===2)Object.assign(step,{frame:r.frame,age_ms:r.age_ms,
+            dx:r.dx,dy:r.dy,bearing:r.bearing,terminal_lost_ms:r.terminal_lost_ms,scan_angle_deg:r.scan_angle_deg});
           timeline.push(step);
         } else step=null;
       }
@@ -976,8 +1179,36 @@ const VisionXY = (() => {
   function key2Jsonl(sessions,run){
     const records=sessions.records(run),summary=sessions.summary(run,records);
     const details=key2Details(run,records);
+    if(run.meta.schema_version===3){
+      const twoTrip=records[0]?.trip!==undefined;
+      const version=records[0]?.record_version??(twoTrip?2:1);
+      const stages=version>=3?firstStages:firstLegacyStages;
+      const format=version===4?'key3-weighted-delivery-run':twoTrip?'key3-two-delivery-run':'key3-first-delivery-run';
+      const header={type:'HEADER',format,version,...run.meta,session_complete:summary.complete,
+        stages,reasons:firstReasons,routes:firstRoutes,
+        outcomes:firstOutcomes.map((text,outcome)=>firstOutcome({outcome,record_version:version})),
+        sub_stages:key2PublicStages,
+        evidence_bits:{lower_fresh:1,upper_aligned:2,roi_centres:4,blue_xy:512,
+          ...(version>=3?{}:{dock_normal:8,surveyed_travel:16,
+            [twoTrip?'correct_object_inside':'correct_green_inside']:32,detached:64,rear_clear:128,stopped:256})},
+        ...(version>=3?{retreat_cm:35,retreat_speed_cm_s:50}:{})};
+      return [header,...records.map(r=>({...r,relative_ms:(r.tick-run.meta.start_tick)>>>0,
+        ...(r.trip&&r.type!=='LOWER_DIAG'?{target_name:r.target_kind?kinds[r.target_kind]:null,zone_name:r.zone_kind?kinds[r.zone_kind]:null}:{}),
+        ...(r.type==='LOWER_DIAG'?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason]}:{}),
+        ...(r.type==='DECISION'?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason],
+          old_target_name:kinds[r.old_kind],new_target_name:kinds[r.new_kind],
+          old_zone_name:r.old_zone?kinds[r.old_zone]:null,new_zone_name:kinds[r.new_zone]}:{}),
+        ...(r.type==='DELIVERY'?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason]}:{}),
+        ...(r.first_delivery?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason],
+          route_name:firstRoutes[r.route],outcome_name:firstOutcome(r),
+          ...(r.stage===106&&r.substage===86&&(r.reason===14||r.reason===15)?{dock_missing:[
+            ...((r.evidence&8)?[]:['独立库口法线']),...((r.evidence&16)?[]:['实测送入和退出行程'])
+          ]}:{})}:{})})),
+        {type:'SUMMARY',...summary,timeline:details.timeline}].map(row=>JSON.stringify(row)).join('\n')+'\n';
+    }
     const start=run.records.get(0);
-    const header={type:'HEADER',format:'key2-material-zone-run',version:1,wire_format:binaryFormat,
+    const {stages,reasons,outcomes}=key2Labels(run),version=run.meta.schema_version===2?2:1;
+    const header={type:'HEADER',format:'key2-material-zone-run',version,wire_format:binaryFormat,
       ...run.meta,first_received_at:run.first_received_at,session_complete:summary.complete,
       firmware_version:start?.firmware_version??null,zone_reference:'场地图示意值，待实地复核',
       units:{positions:'cm',camera_xy:'mm',angles:'deg',translational_velocity:'cm/s',angular_velocity:'deg/s',time:'ms',
@@ -985,14 +1216,24 @@ const VisionXY = (() => {
       axes:{field:'X 向右，Y 向图上方，左下角为原点',camera:'X 向右，Y 向前，顺时针为正',field_yaw:'场地 +Y 起顺时针为正'},
       wheel_order:['M1','M2','M3','M4'],encoder_counts_per_revolution:encoderCountsPerTurn,
       encoder_counts_per_second_at_target1000:encoderCountsFor1000,wheel_diameter_cm:wheelDiameterCm,
-      key_sources:{1:'实体按键',2:'网页按键'},stages:key2Stages,actions:key2Actions,reasons:key2Reasons,outcomes:key2Outcome,
+      key_sources:{1:'实体按键',2:'网页按键'},stages,actions:key2Actions,reasons,outcomes,
       evidence_note:'WHEEL 为编码器反馈。KEY4 的输出归零不代表车轮在同一时刻物理静止。'};
     const rows=records.map(r=>{
       const row={boot_id:run.meta.boot_id,session_id:run.meta.session_id,relative_ms:(r.tick-run.meta.start_tick)>>>0,...r};
+      if(r.type==='WHEEL'){
+        if(start?.firmware_version>=2026112601)row.body_delta_x_cm=wheelLateralDeltaCm(r.wheels,1.0349);
+        else if(!start)row.body_delta_x_cm=null;
+      }
       if(r.type==='FIX')Object.assign(row,{kind:start?.zone??null,age_ms:(r.tick-r.obs_tick)>>>0,apply_tick:r.tick});
       if(r.type==='NAV'&&start?.type==='START'){
         const dx=start.gx-r.x,dy=start.gy-r.y;
         Object.assign(row,{dx,dy,distance:Math.hypot(dx,dy)});
+      }
+      if(version===2){
+        if(r.type==='STEP')Object.assign(row,{from_name:stages[r.from],to_name:stages[r.to],reason_name:reasons[r.reason]});
+        if(r.type==='NAV'||r.type==='END')row.stage_name=stages[r.stage];
+        if(r.type==='NAV'&&r.stage===85)row.scan_target_deg_s=r.target_turn;
+        if(r.type==='OBS'||r.type==='END')row.reason_name=reasons[r.reason];
       }
       return row;
     });
@@ -1000,7 +1241,7 @@ const VisionXY = (() => {
       ...summary,timeline:details.timeline,odometry:details.odometry,corrected:details.corrected,fixes:details.fixes}]
       .map(row=>JSON.stringify(row)).join('\n')+'\n';
   }
-  return {taskNames,taskReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons};
+  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons};
 })();
 if(typeof module!=='undefined')module.exports=VisionXY;
 if(typeof document!=='undefined') {
@@ -1018,6 +1259,8 @@ if(typeof document!=='undefined') {
   const key2Runs=new VisionXY.Key2Runs(),key2Saved=new Map();
   let key2Db=null,key2Saving=false,key2SaveAt=0,key2Selected='',key2Pinned=false,key2ListKey='',key2RenderKey='',key2AutoKey='';
   let key2MetaSeen=false,key2MetaAt=-Infinity,key2Read=null,key2ReadAt=0,key2ReplyAt=-Infinity;
+  let headingMeta=null,headingRecords=[],headingExported=false,headingReadAt=-Infinity,headingPollAt=-Infinity;
+  let headingPendingUntil=0;
   let transport=null,packetClock=new VisionXY.PacketClock(),binaryCrcErrors=0;
   let liveUpper=null,liveLower=null,binaryInfo=null,binaryStats=null,binaryControl=null,binaryEvent=null;
   let needsMap=false,requestedMapAt=-Infinity,requestedInfoAt=-Infinity,historyRequest=null,historyRetryAt=0,historyForce=false,mapExport=null;
@@ -1062,7 +1305,10 @@ if(typeof document!=='undefined') {
     const stamp=run.first_received_at.replace(/[:.]/g,'-');
     const data=VisionXY.key2Jsonl(key2Runs,run),url=URL.createObjectURL(new Blob([data],{type:'application/x-ndjson'}));
     const link=document.createElement('a');
-    link.href=url;link.download='KEY2-物资区对正-'+stamp+'-'+run.meta.session_id+'.jsonl';link.click();
+    const start=run.records.get(0);
+    const prefix=run.meta.schema_version===3?
+      (start?.record_version===4?'KEY3-权重循环-':start?.trip?'KEY3-两趟转运-':'KEY3-首送一绿-'):'KEY2-物资区对正-';
+    link.href=url;link.download=prefix+stamp+'-'+run.meta.session_id+'.jsonl';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   $('key2-run').addEventListener('change',()=>{
@@ -1125,18 +1371,29 @@ if(typeof document!=='undefined') {
       key2ListKey=listKey;select.replaceChildren();
       for(const item of list){
         const option=document.createElement('option');option.value=item.key;
-        option.textContent='第 '+item.meta.session_id+' 趟 · '+new Date(item.first_received_at).toLocaleString('zh-CN');
+        option.textContent=(item.meta.schema_version===3?'KEY3 ':'KEY2 ')+'第 '+item.meta.session_id+' 趟 · '+new Date(item.first_received_at).toLocaleString('zh-CN');
         select.append(option);
       }
     }
     select.value=key2Selected;
     $('key2-export').disabled=!run?.records.size;
     if(!run){
-      set('key2-state',key2Online?'等待 KEY2 启动':'连接串口后按 KEY2 开始');
+      $('key3-lower-diag').hidden=true;
+      set('key2-state',key2Online?'等待 KEY2 启动或 KEY3 首送':'连接串口后按 KEY2 或 KEY3 开始');
       return;
     }
     const rows=key2Runs.records(run),summary=key2Runs.summary(run,rows),details=VisionXY.key2Details(run,rows);
-    const key2Stage=details.timeline.at(-1)?.stage??'等待阶段数据',lastFix=details.fixes.at(-1);
+    const lastStep=details.timeline.at(-1),lastFix=details.fixes.at(-1),modern=run.meta.schema_version===2;
+    const stageText=step=>(step.trip?'第 '+step.trip+' 趟 · ':'')+
+      (modern||run.meta.schema_version===3?'任务号 '+step.to+' · '+step.stage:step.stage);
+    const key2Stage=lastStep?stageText(lastStep):'等待阶段数据';
+    const lastNav=modern?rows.findLast(r=>r.type==='NAV'&&r.stage===lastStep?.to&&r.seq>lastStep.seq):null;
+    const terminal=modern&&lastStep&&lastStep.to>=83&&lastStep.to<=85;
+    const lostMs=lastNav?.terminal_lost_ms??lastStep?.terminal_lost_ms;
+    const scanAngle=lastNav?.scan_angle_deg??lastStep?.scan_angle_deg;
+    const terminalText=terminal&&lostMs!==undefined?' · 末端失视 '+lostMs+' ms':'';
+    const scanText=terminal&&lastStep.to===85&&Number.isFinite(scanAngle)?
+      ' · 已扫 '+scanAngle.toFixed(1)+'° / 360°'+(lastNav?' · 目标 '+lastNav.target_turn.toFixed(1)+'°/s':''):'';
     const haveLink=key2Online&&key2Runs.current===run.key;
     const repairing=haveLink&&key2Runs.nextRead(run)<run.meta.next_seq;
     let status;
@@ -1149,7 +1406,27 @@ if(typeof document!=='undefined') {
     const lastFixText=lastFix?' · 最近修位帧 '+lastFix.frame+'，ΔX '+lastFix.dx_cm.toFixed(1)+' / ΔY '+lastFix.dy_cm.toFixed(1)+' cm':'';
     set('key2-state',status,summary.complete?'good':!haveLink||run.unavailable||(!run.meta.active&&!repairing)?'warn':'');
     set('key2-detail','已收 '+summary.records+' / '+summary.expected_records+' 条 · 主控丢弃 '+summary.mcu_dropped+
-      ' · 无线序号缺口 '+summary.uart5_sequence_gap_packets+lastFixText+(gaps.length?' · 缺记录序号 '+gaps.slice(0,8).join('、')+(gaps.length>8?' 等':''):''));
+      ' · 无线序号缺口 '+summary.uart5_sequence_gap_packets+lastFixText+terminalText+scanText+(gaps.length?' · 缺记录序号 '+gaps.slice(0,8).join('、')+(gaps.length>8?' 等':''):''));
+    const lower=rows.findLast(r=>r.type==='LOWER_DIAG');
+    $('key3-lower-diag').hidden=!lower;
+    if(lower){
+      const {latest}=lower;
+      const lines=[
+        '+'+((lower.tick-run.meta.start_tick)>>>0)+' ms · 第 '+lower.trip+' 趟 · 任务号 '+lower.stage+
+          ' · '+VisionXY.firstReasons[lower.reason],
+        '目标 '+(lower.target_name??'未选定')+' · 匹配 '+lower.match_count+' 帧 · 空口 '+lower.empty_count+' 帧',
+        '最新报文 #'+latest.frame_id+' · '+latest.status+' · '+(latest.age_ms??'—')+' ms'+
+          (latest.blue_latched?' · 蓝块停车':'')
+      ];
+      for(const frame of lower.frames){
+        const objects=frame.objects.map(o=>o.kind_name+(o.in_roi?'夹爪区内':'夹爪区外')+
+          (o.in_safety_zone?'（安全区）':'')+
+          (o.x_cm===null?'':' ('+o.x_cm+', '+o.y_cm+') cm'));
+        lines.push('#'+frame.frame_id+' · '+frame.age_ms+' ms · '+frame.vote_name+
+          ' · '+(objects.join('、')||'无检测目标'));
+      }
+      set('key3-lower-diag-text',lines.join('\n'));
+    }
     const plot=$('key2-replay');
     plot.hidden=!details.corrected.length&&!details.timeline.length;
     if(!plot.hidden){
@@ -1157,7 +1434,7 @@ if(typeof document!=='undefined') {
       for(const step of details.timeline.slice(-60)){
         const li=document.createElement('li');
         const duration=step.duration_ms!==undefined?(step.duration_ms/1000).toFixed(2)+' s':'进行中';
-        li.textContent='+'+(step.relative_ms/1000).toFixed(2)+' s · '+step.stage+'，'+step.reason+' · '+duration;
+        li.textContent='+'+(step.relative_ms/1000).toFixed(2)+' s · '+stageText(step)+'，'+step.reason+' · '+duration;
         $('key2-steps').append(li);
       }
     }
@@ -1229,6 +1506,7 @@ if(typeof document!=='undefined') {
     mapTransfer.clear();needsMap=false;requestedMapAt=-Infinity;requestedInfoAt=-Infinity;historyRequest=null;historyForce=false;historyRetryAt=0;lastHistoryAttempt=null;mapExport=null;
     liveUpper=null;liveLower=null;binaryInfo=null;binaryStats=null;binaryControl=null;binaryEvent=null;
     key2MetaSeen=false;key2MetaAt=-Infinity;key2Read=null;key2ReadAt=0;key2ReplyAt=-Infinity;
+    headingPollAt=headingReadAt=-Infinity;headingPendingUntil=0;
     fieldHistory.clear();history.clear();snapshot=null;received=0;selected=null;lastList='';$('raw').textContent='等待 UART5 遥测……';
   }
   function sendQuery(text){
@@ -1276,7 +1554,7 @@ if(typeof document!=='undefined') {
     const adjustAge=cached=>cached.p.age_ms===null?null:cached.p.age_ms+cached.assemblyMs+Math.max(0,now-cached.now)-assemblyMs;
     const display={...p,control:binaryControl,rx:binaryStats?.rx??0,bad:binaryStats?.bad??0,
       uart_errors:binaryStats?.uart_errors??0,drops:binaryStats?.drops??0,tx:binaryStats?.tx??0};
-    if(binaryEvent&&((binaryEvent.tick-p.tick)>>>0)<0x80000000)display.mission={...p.mission,...binaryEvent.data};
+    if(binaryEvent&&((binaryEvent.tick-p.tick)>>>0)<0x80000000)display.mission={...p.mission,...binaryEvent.data,key2:binaryEvent.data.key2};
     if(liveUpper){
       const old=liveUpper.p;
       Object.assign(display,{frame:old.frame,age_ms:adjustAge(liveUpper),status:old.status,
@@ -1311,7 +1589,7 @@ if(typeof document!=='undefined') {
         if((!snapshot||((tick-snapshot.tick)>>>0)<0x80000000)&&
           (!binaryEvent||((tick-binaryEvent.tick)>>>0)<0x80000000)){
           binaryEvent={tick,data};
-          if(snapshot)snapshot.mission={...snapshot.mission,...data};
+          if(snapshot)snapshot.mission={...snapshot.mission,...data,key2:data.key2};
         }
         break;
       case 3:case 4:
@@ -1385,6 +1663,20 @@ if(typeof document!=='undefined') {
         }
         break;
       }
+      case 14:
+        if(headingMeta?.session!==data.session||headingMeta.start_tick!==data.start_tick||headingRecords.length>data.stored){
+          headingRecords=[];headingExported=false;
+        }
+        if(headingMeta?.state!==data.state||headingMeta?.session!==data.session)headingPendingUntil=0;
+        headingMeta=data;
+        break;
+      case 15:
+        if(headingMeta?.state===2&&data.session===headingMeta.session&&data.start===headingRecords.length&&
+          data.start+data.records.length<=headingMeta.stored){
+          headingRecords.push(...data.records);
+          headingReadAt=-Infinity;
+        }
+        break;
     }
   }
   function binaryReceiveError(error,encoded){
@@ -1429,11 +1721,14 @@ if(typeof document!=='undefined') {
   function confirmCommand(a){
     const p=awaiting.get(a.id);if(!p)return null;
     clearTimeout(p.timer);awaiting.delete(a.id);
-    if(a.id===latestCommand)set(p.statusId||'control-status',p.label+' · '+(['主控已确认','主控已收到，按键未绑定动作','实体 KEY4 正按下，未执行','参数无效，未执行','旧指令，未执行'][a.status]),a.status===0?'good':'warn');
+    const commandStatus=['主控已确认','主控已收到，按键未绑定动作','实体 KEY4 正按下，未执行','参数无效，未执行','旧指令，未执行'];
+    if(p.label==='KEY2')commandStatus[3]='主控拒绝启动，请查看回库记录';
+    if(p.label==='KEY3')commandStatus[3]='主控忙，或当前无法开始空载首送';
+    if(a.id===latestCommand)set(p.statusId||'control-status',p.label+' · '+commandStatus[a.status],a.status===0?'good':'warn');
     return Math.max(0,performance.now()-p.sentAt);
   }
   function sendControl(kind,args,label){
-    const quiet=kind==='T',statusId=(kind==='P'||steerOpen)?'steer-status':'control-status';
+    const quiet=kind==='T',statusId=kind==='H'?'heading-status':(kind==='P'||steerOpen)?'steer-status':'control-status';
     const emergency=kind==='K'&&args[0]===4;
     if(sampling.active&&!emergency){if(!quiet)set(statusId,'固定物块采样中，请先结束本组再调参或行驶','warn');return;}
     if(!(emergency?!closing&&mode==='live'&&port:controlReady())){if(!quiet)set(statusId,'未连接新版主控或遥测未更新，未发送','warn');return;}
@@ -1584,7 +1879,10 @@ if(typeof document!=='undefined') {
   function saveMapFile(){
     const points=mapMemory.display(performance.now(),mode==='live'||mode==='demo');
     const file={exported_at:new Date().toISOString(),epoch:mapMemory.epoch,total:mapMemory.total,records:points};
-    if(transport==='binary'){
+    if(mapMemory.sector){
+      const {points:materials,...sector}=mapMemory.sector;
+      Object.assign(file,{total:materials.length,records:materials,sector});
+    }else if(transport==='binary'){
       const pending=points.filter(p=>p.history_revision===null||mapExport?.missing.has(p.track_id)).map(p=>p.track_id);
       const missingCount=Math.max(0,mapMemory.total-points.length);
       Object.assign(file,{complete:mapTransfer.complete&&!missingCount&&!pending.length,pending_history:pending,missing_track_count:missingCount});
@@ -1593,7 +1891,7 @@ if(typeof document!=='undefined') {
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='field-map-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   }
   $('map-export').addEventListener('click',()=>{
-    if(transport!=='binary'||mode!=='live'){saveMapFile();return;}
+    if(mapMemory.sector||transport!=='binary'||mode!=='live'){saveMapFile();return;}
     if(mapExport)return;
     mapExport={started:performance.now(),seen:new Set(),missing:new Set(),attempts:new Map()};
     if(!mapTransfer.complete||mapMemory.entries.size<mapMemory.total)requestMap();
@@ -1607,12 +1905,69 @@ if(typeof document!=='undefined') {
     if(bulk)mapExport.attempts.set(id,(mapExport.attempts.get(id)??0)+1);
     else lastHistoryAttempt={id,revision:track.revision,count:(lastHistoryAttempt?.count??0)+1};
   }
+  function downloadHeading(){
+    const file={format:'heading-trial-v1',relative_origin:{x_cm:0,y_cm:0,yaw_deg:0},
+      ...headingMeta,records:headingRecords,
+      flag_bits:{imu_valid:1,baseline:2,pose_reset:4,visual_fix:8,sample_gap:16,encoder_delta_lost:32,pose_correction:64},
+      encoder_delta_lost:headingRecords.filter(r=>r.flags&32).length,
+      imu_invalid_samples:headingRecords.filter(r=>!(r.flags&(1|4|8|64))).length};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(file)],{type:'application/json'}));
+    const link=document.createElement('a');
+    link.href=url;link.download='heading-trial-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
+  function renderHeading(now){
+    const ready=!!(binaryInfo?.capabilities&0x80)&&controlReady();
+    const active=headingMeta?.state===1,reading=headingMeta?.state===2&&!headingExported;
+    if(ready&&reading&&headingRecords.length===headingMeta.stored){
+      headingExported=true;downloadHeading();
+      set('heading-status','航向文件已导出');
+    }
+    const pending=now<headingPendingUntil;
+    $('heading-start').disabled=!ready||!headingMeta||active||reading&&!headingExported||pending;
+    $('heading-stop').disabled=!ready||(!active&&headingMeta?.state!==2)||pending;
+    if(!ready)set('heading-state','等待支持航向试验的主控');
+    else if(active)set('heading-state','记录中 · '+headingMeta.stored+' / '+headingMeta.capacity+' 条'+
+      (headingMeta.dropped_records?' · 溢出 '+headingMeta.dropped_records+' 条':''),
+      headingMeta.dropped_records?'warn':'good');
+    else if(reading&&!headingExported)set('heading-state','停车后读取 · '+headingRecords.length+' / '+headingMeta.stored+' 条');
+    else if(headingExported)set('heading-state','已封存 · 缺样约 '+headingMeta.missing_samples+' 个 · 溢出 '+headingMeta.dropped_records+' 条',
+      headingMeta.missing_samples||headingMeta.dropped_records?'warn':'good');
+    else set('heading-state','可记录约 '+(headingMeta?headingMeta.capacity*headingMeta.sample_period_ms/1000:'—')+' 秒');
+  }
+  $('heading-start').addEventListener('click',()=>{
+    headingPendingUntil=performance.now()+2200;
+    sendControl('H',[1],'开始航向记录');
+  });
+  $('heading-stop').addEventListener('click',()=>{
+    if(headingMeta?.state===2&&headingExported){downloadHeading();return;}
+    headingPendingUntil=performance.now()+2200;
+    sendControl('H',[0],'停止航向记录');
+  });
+  function serviceHeading(now){
+    if(!(binaryInfo?.capabilities&0x80))return false;
+    if(now-headingPollAt>=1200&&sendQuery('HRUN?\n')){
+      headingPollAt=now;return true;
+    }
+    if(headingMeta?.state===2&&headingRecords.length<headingMeta.stored&&now-headingReadAt>=850&&
+      sendQuery('HREAD,'+headingMeta.session+','+headingRecords.length+'\n')){
+      headingReadAt=now;return true;
+    }
+    return false;
+  }
   function serviceQueries(now){
     if(transport!=='binary'||mode!=='live'||closing||!port)return;
     if(awaiting.size)return; // ACKs and a pending key command outrank read-only requests.
     if((!binaryInfo||!binaryControl)&&now-requestedInfoAt>=1500&&sendQuery('GET\n'))requestedInfoAt=now;
     const key2Capable=!!(binaryInfo?.capabilities&0x20)||key2MetaSeen;
     if(key2Capable&&serviceKey2(now))return;
+    if(serviceHeading(now))return;
+    if(binaryInfo?.capabilities&0x40 || mapMemory.sector){
+      if((needsMap||!mapMemory.sector)&&now-requestedMapAt>=1000&&sendQuery('MSEC\n')){
+        requestedMapAt=now;needsMap=false;
+      }
+      return;
+    }
     const lastProgress=Math.max(requestedMapAt,mapTransfer.updated);
     if(!mapTransfer.complete&&now-lastProgress>=1500)needsMap=true;
     if(needsMap&&now-requestedMapAt>=1000&&sendQuery('MAP\n')){
@@ -1677,10 +2032,28 @@ if(typeof document!=='undefined') {
       const tr=document.createElement('tr');for(const value of [Math.round(h.age)+' ms',h.x.toFixed(1),h.y.toFixed(1),h.accepted?'已采纳':'跳变待确认']){const td=document.createElement('td');td.textContent=value;tr.append(td);}body.append(tr);
     }
   }
+  const planLabels=['','下一目标物块','下一路径点','目标库前停车点','下一推送点'];
+  const isKey3Step=step=>(step>=100&&step<=110)||(step>=201&&step<=210);
+  let planRun=null,planRevision=-1,lastPlan=null;
+  function firstPlan(){
+    const mission=snapshot?.mission;
+    if(mode!=='live'||!mission||!isKey3Step(mission.step))return null;
+    const run=key2Runs.runs.get(key2Runs.current);
+    if(run?.meta.schema_version!==3)return null;
+    if(planRun!==run||planRevision!==run.revision){
+      planRun=run;planRevision=run.revision;lastPlan=null;
+      for(const record of run.records.values())
+        if(record.type==='PLAN'&&(!lastPlan||record.seq>lastPlan.seq))lastPlan=record;
+    }
+    return lastPlan?.next_kind&&lastPlan.stage===mission.step?{...lastPlan,sealed:run.meta.sealed}:null;
+  }
   function drawField(){
     const now=performance.now(),active=mode==='live'||mode==='demo',d=fieldHistory.display(snapshot,now,now-received,active),f=d.field||mapMemory.field;
     const hasMap=mapMemory.epoch!==null,rawField=snapshot?.wire_version>=8;
-    const remembered=mapMemory.display(now,active),points=hasMap?remembered:rawField?[]:d.points;
+    const sector=mapMemory.sector,sectorMode=!!sector||!!(binaryInfo?.capabilities&0x40);
+    const remembered=mapMemory.display(now,active);
+    const points=transport==='binary'&&!binaryInfo&&!sector?[]:sectorMode?[...remembered.filter(p=>p.kind>4),...(sector?.points??[]).map(p=>({...p,sector:true,
+      radius:null,historical:p.historical||!active||now-mapMemory.sectorReceived>400}))]:hasMap?remembered:rawField?[]:d.points;
     const px=x=>30+x,py=y=>330-y;
     const im=VisionXY.imuStatus(snapshot,now-received,wireMs,mode==='live'||mode==='demo');
     let svg='<defs><clipPath id="field-clip"><rect x="30" y="30" width="300" height="300"/></clipPath></defs>';
@@ -1697,20 +2070,36 @@ if(typeof document!=='undefined') {
     svg+=label(150,150,'场地中心',undefined,5)+label(150,-23,'X / cm →')+label(0,310,'Y / cm ↑');
     svg+='<g clip-path="url(#field-clip)">';
     if(d.trail.length)svg+='<polyline points="'+d.trail.map(p=>px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="#6ad0c7" stroke-opacity="0.55" stroke-width="1"/>';
-    if(f){if(f.origin)svg+='<circle cx="'+px(f.origin.x)+'" cy="'+py(f.origin.y)+'" r="5" fill="none" stroke="#f08080" stroke-dasharray="2 2"/>';
-      const r=f.robot;svg+='<g transform="translate('+px(r.x)+' '+py(r.y)+') rotate('+r.yaw+')" opacity="'+(d.recent&&(!im.available||im.fresh)?1:.35)+'"><path d="M0 -8L-5 5L0 2L5 5Z" fill="#7be1d6" stroke="#d7fffa" stroke-width=".6"/></g>';
+    const plan=firstPlan();
+    if(plan){
+      const path=f?.robot?[f.robot,plan.next]:[plan.next];
+      if(plan.next_kind===2&&(plan.next.x!==plan.goal.x||plan.next.y!==plan.goal.y))path.push(plan.goal);
+      const {x,y}=plan.next;
+      svg+='<g id="key3-plan-marker" opacity="'+(plan.sealed||!d.recent ? .45 : 1)+'"><polyline points="'+
+        path.map(p=>px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="#ffca81" stroke-width="1.25" stroke-dasharray="3 2"/>'+
+        '<circle cx="'+px(x)+'" cy="'+py(y)+'" r="4" fill="#142126" stroke="#ffca81" stroke-width="1.1"/>'+
+        label(x,y+7,planLabels[plan.next_kind],'#ffca81',5)+'</g>';
     }
-    const selectedMap=remembered.find(p=>p.track_id===mapSelection);
+    if(f){if(f.origin)svg+='<circle cx="'+px(f.origin.x)+'" cy="'+py(f.origin.y)+'" r="5" fill="none" stroke="#f08080" stroke-dasharray="2 2"/>';
+      const r=f.robot;
+      if(sector&&f.extrinsic){
+        const a=sector.half_deg*Math.PI/180,s=Math.sin(a),c=Math.cos(a),ri=sector.inner_cm,ro=sector.outer_cm;
+        const cam=f.extrinsic;
+        svg+='<g transform="translate('+px(r.x)+' '+py(r.y)+') rotate('+r.yaw+') translate('+cam.x+' '+(-cam.y)+') rotate('+cam.yaw+')"><path d="M'+(-ro*s)+' '+(-ro*c)+' A'+ro+' '+ro+' 0 0 1 '+ro*s+' '+(-ro*c)+' L'+ri*s+' '+(-ri*c)+' A'+ri+' '+ri+' 0 0 0 '+(-ri*s)+' '+(-ri*c)+' Z" fill="#65cfaf" fill-opacity=".07" stroke="#65cfaf" stroke-width=".6" stroke-dasharray="2 2"/></g>';
+      }
+      svg+='<g transform="translate('+px(r.x)+' '+py(r.y)+') rotate('+r.yaw+')" opacity="'+(d.recent&&(!im.available||im.fresh)?1:.35)+'"><path d="M0 -8L-5 5L0 2L5 5Z" fill="#7be1d6" stroke="#d7fffa" stroke-width=".6"/></g>';
+    }
+    const selectedMap=!sectorMode&&remembered.find(p=>p.track_id===mapSelection);
     if($('field-history').checked&&selectedMap){const color=VisionXY.targetStyle(selectedMap.kind).stroke;
       svg+='<polyline class="object-history" points="'+selectedMap.history.map(p=>px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="'+color+'" stroke-opacity=".6" stroke-width=".5" stroke-dasharray="1 1"/>';
       for(const h of selectedMap.history)svg+='<circle class="history-sample" cx="'+px(h.x)+'" cy="'+py(h.y)+'" r="1.2" fill="'+(h.accepted?color:'none')+'" stroke="'+(h.accepted?color:'#ffbf6c')+'" stroke-width=".5"/>';
     }
     for(const p of points){const style=VisionXY.targetStyle(p.kind);svg+='<g opacity="'+(p.historical?.55:1)+'">';
       if($('field-circles').checked&&p.radius!==null)svg+='<circle class="match-circle" cx="'+px(p.x)+'" cy="'+py(p.y)+'" r="'+p.radius+'" fill="none" stroke="'+style.stroke+'" stroke-opacity=".5" stroke-width=".6" stroke-dasharray="2 2"/>';
-      svg+='<circle class="field-target" data-track="'+p.track_id+'" cx="'+px(p.x)+'" cy="'+py(p.y)+'" r="2.5" fill="'+style.fill+'" stroke="'+style.stroke+'" stroke-width=".8"'+(p.historical?' stroke-dasharray="1 1"':'')+'/>';
+      svg+='<circle class="field-target"'+(p.track_id?' data-track="'+p.track_id+'"':'')+' cx="'+px(p.x)+'" cy="'+py(p.y)+'" r="2.5" fill="'+style.fill+'" stroke="'+style.stroke+'" stroke-width=".8"'+(p.historical?' stroke-dasharray="1 1"':'')+'/>';
       svg+=label(p.x,p.y+5,VisionXY.targetLabel(p)+' '+p.x.toFixed(1)+','+p.y.toFixed(1),style.text,4.5)+'</g>';}
     if((hasMap||rawField)&&active&&d.recent&&d.age!==null&&d.age<=400){
-      for(const p of d.points){const color=VisionXY.targetStyle(p.kind).stroke;
+      for(const p of d.points){if(sectorMode&&p.kind<=4)continue;const color=VisionXY.targetStyle(p.kind).stroke;
         svg+='<path class="live-observation" d="M'+(px(p.x)-1.5)+' '+py(p.y)+'h3 M'+px(p.x)+' '+(py(p.y)-1.5)+'v3" stroke="'+color+'" stroke-width=".8"/>';
       }
     }
@@ -1722,8 +2111,18 @@ if(typeof document!=='undefined') {
     set('field-pose',(im.available?'小车（IMU 朝向）：':'小车（旧版编码器朝向）：')+(im.available&&!im.ready?'等待 IMU 首帧':fmt(f&&f.robot)));
     set('field-imu',!im.available?'IMU：旧版固件未上报':!im.ready?'IMU：等待首帧 · 朝向尚未建立':(im.fresh?'IMU：正常':'IMU：过期 / 未对齐 · 箭头为最后朝向')+'，年龄 '+Math.round(im.age)+' ms，原始 yaw '+im.raw.toFixed(2)+'°',im.fresh?'good':'warn');set('field-observed','观测时车位：'+fmt(f&&f.observed));
     set('field-origin','启动位置：'+fmt(f&&f.origin));set('field-extrinsic','视觉原点偏移：'+fmt(f&&f.extrinsic));
-    renderMemory(remembered,active);
-    set('field-targets',points.length?points.map(p=>VisionXY.targetLabel(p)+' '+VisionXY.kinds[p.kind]+'：('+p.x.toFixed(1)+', '+p.y.toFixed(1)+') cm'+(p.historical?' [历史]':'')).join('；'):'暂无可绘制的场地目标');
+    renderMemory(sectorMode?[]:remembered,active);
+    for(const id of ['map-select','legacy-map-note'])$(id).hidden=sectorMode;
+    $('field-history').parentElement.hidden=sectorMode;
+    $('field-circles').parentElement.hidden=sectorMode;
+    $('map-history-body').closest('.map-history-wrap').hidden=sectorMode;
+    if(sectorMode){
+      $('map-export').disabled=!sector;
+      $('history-refresh').hidden=true;
+      set('map-sync',sector?'扇形地图 · '+sector.points.length+' 个物块'+(sector.dropped?' · 容量已满，累计略过 '+sector.dropped+' 次观测':''):'等待扇形地图');
+      set('map-detail',sector?'以摄像头为圆心，左右各 '+sector.half_deg+'°，半径 '+sector.inner_cm+'～'+sector.outer_cm+' cm。':'等待主控上报');
+    }
+    set('field-targets',points.length?points.map(p=>(p.sector?VisionXY.kinds[p.kind]:VisionXY.targetLabel(p)+' '+VisionXY.kinds[p.kind])+'：('+p.x.toFixed(1)+', '+p.y.toFixed(1)+') cm'+(p.historical?' [历史]':'')).join('；'):'暂无可绘制的场地目标');
   }
   function draw(d){
     const box=canvas.getBoundingClientRect(),w=box.width,h=box.height,ratio=devicePixelRatio||1;
@@ -1768,8 +2167,14 @@ if(typeof document!=='undefined') {
     for(const o of d.rows){const el=document.createElement('div');el.className='target-row';const row=document.createElement('div');row.className='target-top';const name=document.createElement('span'),roi=document.createElement('span');name.textContent='#'+o.id+' '+VisionXY.kinds[o.kind];roi.textContent='in_roi='+o.in_roi+' · '+(o.in_roi?'进入夹持区域':'区域外');if(d.age<150&&o.zone_kind)roi.textContent+=' · '+VisionXY.kinds[o.zone_kind]+'：'+(o.object_inside?'已入仓':'未完全入仓');roi.className=o.in_roi?'good':'';row.append(name,roi);el.append(row);list.append(el);}
   }
   function render(){const d=display(),p=snapshot,elapsed=performance.now()-received,live=mode==='live',demo=mode==='demo';
+    const resetFlags=binaryInfo?.reset_flags;
+    const resetNames=['欠压 BOR','外部引脚 NRST','上电/掉电 POR/PDR','软件复位','独立看门狗 IWDG','窗口看门狗 WWDG','低功耗复位'];
+    const resetText=resetFlags===undefined?(binaryInfo?'固件未上报':'等待主控'):
+      (resetNames.filter((_,i)=>resetFlags&(1<<(25+i))).join(' · ')||'空')+
+      '（0x'+resetFlags.toString(16).toUpperCase().padStart(8,'0')+'）';
+    set('reset-status','主控复位标志：'+resetText);
     const now=performance.now();
-    serviceQueries(now);saveKey2Runs(now);renderKey2();
+    serviceQueries(now);saveKey2Runs(now);renderKey2();renderHeading(now);
     set('source-value',demo?'演示数据':live?'实时串口':mode==='connecting'?'选择串口中':'等待连接',demo?'warn':live?'good':'');
     set('source-detail',demo?'合成数据 · 非实车':'UART5 · 115200 · 8N1'+(live&&transport==='binary'?' · 二进制 v1':live&&transport==='legacy'?' · 旧版文本':''));
     $('mode-badge').lastElementChild.textContent=demo?'演示模式':(controlReady()?'双向控制':'遥测监视');$('mode-badge').classList.toggle('warn',demo);
@@ -1791,13 +2196,66 @@ if(typeof document!=='undefined') {
     const taskReasons=VisionXY.taskReasons;
     const m=recent&&p.mission;
     $('task-export').disabled=!eventHistory.hasRows&&!taskHistory.entries.length&&!taskHistory.active;
-    set('task-state',m?'任务号 '+m.step+' · '+VisionXY.taskNames[m.step]:p&&p.mission?'遥测中断 · 实际任务状态未知':'等待任务遥测',m&&m.step===90?'bad':m&&(m.step===67||m.step===70)?'warn':m&&(m.step===66||m.step===74)?'good':'');
+    set('task-state',m?'任务号 '+m.step+' · '+VisionXY.taskName(m):p&&p.mission?'遥测中断 · 实际任务状态未知':'等待任务遥测',
+      m&&m.step===90?'bad':m&&[67,70,87].includes(m.step)?'warn':m&&[66,74,86].includes(m.step)?'good':'');
     const taskActions={10:'正在选取最近的普通物块',20:'切换到边走边对准',30:'前进速度指令 50 cm/s，方向 PID 修正，轮速超限才缩放',40:'停车并闭爪，随后后退验收',99:'夹持完成，保持停车及闭合',50:'复用追球 PID 边走边对准；保持设定速度，进入到位区后锁定停车',51:'已到达指定坐标，保持停车',60:'沿当前朝向倒退 10 cm，使用后退期间的新帧验收夹持',61:'按 IMU 航向原地转正，误差进入 ±2° 后横移',62:'只做横移，转速指令为 0',63:'朝物资区前进 30 cm/s，预计离挡边 13 cm 时切换为后轮顶靠',64:'Y 和朝向已校正，停车打开夹爪',65:'沿挡边法线直退 50 cm，再停车采样校正 X',66:'X 已校正，停车等待启动',68:'前轮关闭，后两轮以 30% 速度目标闭环顶靠 1 秒',69:'停车采样最多 3 秒，取 10 个稳定坐标校正 X',70:'保持夹持，等待实测车头到挡边的距离',71:'原地转向场地中心',72:'以 30 cm/s 行驶到 (150, 150) cm',73:'原地顺时针扫描，发现可追踪普通物块即开始追球',74:'保持停车，等待 KEY1'};
-    set('task-reason',m?(m.reason===0?(taskActions[m.step]||taskReasons[0]):taskReasons[m.reason]):'旧固件或无新鲜遥测；请勿据此判断车辆已停止。');
+    const key2Actions={80:'读取当前车位并确定停车点',81:'编码器和 IMU 接续，等待可用视觉修位',
+      82:'按上摄新帧修正车心 X/Y',83:'停止平移，用视觉方位和 IMU 原地对正',
+      84:'检查位置、视觉方位和四轮速度',85:'按 IMU 累计顺时针扫描角度',
+      86:'对正完成，按 KEY4 结束记录',90:'扫描一圈未取得己方物资区坐标'};
+    const first=m&&isKey3Step(m.step);
+    set('task-heading',first?(m.step>=201?'KEY3 按权重转运':'KEY3 首趟送绿'):m?.key2?'KEY2 回库对正':'普通物块任务');
+    set('task-summary',first?'首趟送绿 · 后续按权重选物':m?.key2?'上摄修位 · 编码器和 IMU 接续':'寻找普通物块 → 夹持 → 回己方物资区 → 松爪撤离');
+    let currentReason;
+    let firstState,decision;
+    if(first){
+      const run=key2Runs.runs.get(key2Runs.current);
+      const last=run?.meta.schema_version===3?key2Runs.records(run).findLast(r=>r.first_delivery):null;
+      firstState=last;
+      if(m.step>=201 && run?.meta.schema_version===3)
+        decision=key2Runs.records(run).findLast(r=>r.type==='DECISION'&&r.trip===last?.trip);
+      currentReason=last?.stage===m.step?VisionXY.firstReasons[last.reason]:VisionXY.taskName(m);
+      if(last?.record_version===4)
+        currentReason='第 '+last.trip+' 趟 · 已松爪 '+last.released_count+' 次 · '+currentReason;
+      if(last?.target_kind && last?.zone_kind)
+        currentReason+=' · '+VisionXY.kinds[last.target_kind]+' → '+VisionXY.kinds[last.zone_kind]+
+          (last.record_version===4?'':last.record_version===3?' · 已松爪 '+last.released_count+'/2':
+            ' · 已确认 '+last.delivered+'/2'+(last.release_state===1?' · 松爪待核':''))+
+          (last.cargo?' · 带载':'');
+      if(last?.stage===106&&last.substage===86&&last.reason===14&&!(last.evidence&16))
+        currentReason+='，送入和退出行程待实测';
+    }else if(m?.key2&&m.step===87){
+      const protectionReasons={6:'发现危险物，已保护停车。排除后按 KEY4 结束本趟，再按 KEY2 重试。',
+        18:'车体位姿或 IMU 航向不可用，已保护停车。恢复后按 KEY4 结束本趟，再按 KEY2 重试。'};
+      currentReason=protectionReasons[m.reason]||'已保护停车。请查看本趟回库记录，恢复后按 KEY4 结束本趟，再按 KEY2 重试。';
+    }else if(m?.key2){
+      currentReason=key2Actions[m.step];
+    }else if(m){
+      currentReason=m.reason===0?taskActions[m.step]||taskReasons[0]:taskReasons[m.reason];
+    }
+    set('task-reason',m?currentReason:'旧固件或无新鲜遥测；请勿据此判断车辆已停止。');
+    $('task-decision').hidden=!decision;
+    if(decision){
+      const score=(kind,t,w)=>VisionXY.kinds[kind]+' '+t.toFixed(1)+' s / '+w.toFixed(2)+' 分每秒';
+      const compared=decision.old_kind?(decision.old_s?score(decision.old_kind,decision.old_s,decision.old_weight):'原目标无可用路线')+' · ':'';
+      set('task-decision',VisionXY.firstReasons[decision.reason]+' · '+compared+
+        score(decision.new_kind,decision.new_s,decision.new_weight)+' → '+VisionXY.kinds[decision.new_zone]);
+    }
+    const plan=first&&firstPlan();
+    $('task-plan').hidden=!plan;
+    if(plan){
+      const xy=p=>'('+p.x+', '+p.y+') cm';
+      const destination=plan.stage===106||plan.stage===206?(firstState?.zone_kind?VisionXY.kinds[firstState.zone_kind]:'己方物资区')+'前停车点':'目标物块';
+      const goal=plan.next_kind===2&&(plan.next.x!==plan.goal.x||plan.next.y!==plan.goal.y)?' → '+destination+' '+xy(plan.goal):'';
+      set('task-plan',(plan.sealed?'末次规划 · ':'')+planLabels[plan.next_kind]+' '+xy(plan.next)+goal);
+    }
     const gripPending=m&&m.held_kind===0&&p.grip>50&&(m.step===40||m.step===60);
-    set('task-counts',m?'最近 3 帧 · 爪内 '+m.inside+' 帧 · 空爪 '+m.outside+' 帧':'等待任务遥测');
-    set('held-object',m?(m.held_kind===null?'夹持记录：旧固件未提供':gripPending?'夹持记录：已闭爪，等待倒退验收':m.held_kind===0?'夹持记录：空爪':'已持有：'+(VisionXY.kinds[m.held_kind]||'未知类别')+' · 保持夹持'):'夹持记录：遥测未更新，当前状态未知',m&&m.held_kind>0?'good':gripPending?'warn':'');
-    for(let n=1;n<=4;n++)$('remote-key'+n).disabled=n===4?!(live&&port&&!closing):!controlReady()||!!sampling.active;
+    const key3GripPending=first&&m.held_kind===0&&p.grip>50&&(m.step===104||m.step===204);
+    const released=firstState?.record_version>=3&&firstState.stage===m?.step&&firstState.release_state===1;
+    set('task-counts',released?'':first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':
+      m?'最近 3 帧 · 爪内 '+m.inside+' 帧 · 空爪 '+m.outside+' 帧':'等待任务遥测');
+    set('held-object',released?'夹持记录：主控已发松爪指令':key3GripPending?'夹持记录：已发夹紧指令，等待闭合':m?(m.held_kind===null?'夹持记录：旧固件未提供':gripPending?'夹持记录：已闭爪，等待倒退验收':m.held_kind===0?'夹持记录：空爪':'已持有：'+(VisionXY.kinds[m.held_kind]||'未知类别')+' · 保持夹持'):'夹持记录：遥测未更新，当前状态未知',m&&m.held_kind>0?'good':(key3GripPending||gripPending)?'warn':'');
+    for(let n=1;n<=4;n++)$('remote-key'+n).disabled=n===4?!(live&&port&&!closing):!controlReady()||!!sampling.active||(n===3&&!(binaryInfo?.capabilities&0x100));
     if(!live&&!demo)set('control-status','连接新版主控后，点击场地图直接行驶');
     if(demo)set('control-status','演示模式：点选和按键不会发送指令');
     if(live&&p&&!p.control&&transport!=='binary')set('control-status','当前固件不支持网页控制，请烧录新版固件','warn');

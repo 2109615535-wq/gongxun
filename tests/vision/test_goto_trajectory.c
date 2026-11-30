@@ -56,7 +56,7 @@ static void trajectory_case(const char *name, float x0, float y0, float yaw0,
             if(htim1.compare[j]>7560)failed=1;
         }
         fw=(actual[0]+actual[1]+actual[2]+actual[3])*.25f*1.028666f;
-        ri=(-actual[0]+actual[1]-actual[2]+actual[3])*.25f*.952092f;
+        ri=(-actual[0]+actual[1]-actual[2]+actual[3])*.25f*1.0349f;
         w=(-actual[0]+actual[1]+actual[2]-actual[3])/(2*(wheel_X_length+wheel_Y_length));
         mid=yaw+w*step_seconds*.5f;
         x+=(ri*cosf(mid)+fw*sinf(mid))*step_seconds;

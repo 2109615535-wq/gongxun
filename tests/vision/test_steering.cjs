@@ -110,7 +110,7 @@ function checkFirmwareVectors(vectorPath) {
   assert.equal(heartbeat.data.imu.age_ms, 145279);
 
   const info = read('info', 5).data;
-  assert.equal(info.extrinsic.y, 0);
+  assert.equal(info.extrinsic.y, 7.5);
   assert.equal(info.origin.x, 285);
   const history = read('history', 4).data;
   assert.equal(history.count, 48);
@@ -125,6 +125,10 @@ function checkFirmwareVectors(vectorPath) {
   assert.equal(sync.track.track.history.length, 0);
   const stats = read('stats', 6).data;
   assert.equal(stats.count, 48);
+  const sectorStats=read('sector-stats',6).data;
+  assert.deepEqual([sectorStats.sector.half_deg,sectorStats.sector.inner_cm,sectorStats.sector.outer_cm],[40,20,150]);
+  assert.equal(sectorStats.sector.points.length,1);
+  assert.deepEqual([sectorStats.sector.points[0].kind,sectorStats.sector.points[0].x,sectorStats.sector.points[0].y],[1,285,127]);
   assert(stats.tx > 0 && stats.tx_high_water > 0);
   assert.equal(read('track', 3).data.track.history.length, 0);
   assert.equal(read('ack', 8).data.id, 857);

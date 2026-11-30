@@ -50,9 +50,24 @@ const records=[
   bytes('IIhhhhiiii',[230,200,200,201,202,203,-2000,4000,6000,8000]),
   bytes('I'.repeat(14)+'i'.repeat(4)+'f'.repeat(7),[1,6,17,1,0,100,300,295,22,12,1,3,50,1,20,22,23,24,165,68,180,0,0,1,6])
 ];
-function meta(boot_id=11,session_id=4,sequence=records.length,flags=2,dropped=0,start=100,end=300){
-  return wire(12,end,bytes('IIIIIIHBB',[boot_id,session_id,sequence,dropped,start,end,sequence-dropped,flags,1]));
+function meta(boot_id=11,session_id=4,sequence=records.length,flags=2,dropped=0,start=100,end=300,schema=1){
+  return wire(12,end,bytes('IIIIIIHBB',[boot_id,session_id,sequence,dropped,start,end,sequence-dropped,flags,schema]));
 }
+function withTerminal(record,lostMs,scanAngle){
+  return Buffer.concat([record,bytes('If',[lostMs,scanAngle])]);
+}
+function publicStep(from,to,reason,lostMs,scanAngle){
+  return withTerminal(bytes('IIIIIIffff',[from,to,reason,0,22,185,1,-1,7,0]),lostMs,scanAngle);
+}
+const publicStart=Buffer.from(records[0]);
+publicStart.writeUInt32LE(2026112401,publicStart.length-4);
+const scanNav=withTerminal(records[4],800,135.5);
+scanNav[12]=85;
+scanNav.writeInt16LE(900,36);
+const publicEnd=withTerminal(records[6],800,360.7);
+publicEnd.writeUInt32LE(90,4);
+publicEnd.writeUInt32LE(25,8);
+publicEnd.writeUInt32LE(3,12);
 function chunk(from,to,indexes,boot_id=11,session_id=4){
   const items=indexes.map(seq=>{
     const tick=[100,105,155,230,245,250,300][seq],buf=records[seq];
@@ -84,6 +99,10 @@ function test(){
   assert.equal(rows[6].wheels[3].target,203);
   assert.equal(rows[5].imu_yaw,359);
   assert.equal(rows[0].firmware_version,2026112301);
+  assert.equal(rows[0].version,1);
+  assert.equal(rows[0].stages[6],'进场对正完成');
+  assert.equal(summary.timeline[0].stage,'规划接近 / 寻找物资区');
+  assert.equal(rows[5].scan_angle_deg,undefined);
   assert(summary.odometry.length&&summary.corrected.length);
   assert.equal(summary.timeline[0].duration_ms,195);
   assert.equal(rows.at(-2).outputs_zero,1);
@@ -119,6 +138,69 @@ function test(){
   console.log('PASS: KEY2 binary records, out-of-order rejection, repair and deduplication, persistent run model, reboot separation, overflow holes, 2301 rows across tick wrap');
 }
 
+function testPublicStages(){
+  const runs=new V.Key2Runs();
+  const newRecords=[
+    [1,publicStart,100],
+    [2,publicStep(0,80,1,0,0),100],
+    [2,publicStep(80,81,10,0,0),101],
+    [2,publicStep(81,83,13,0,0),250],
+    [2,publicStep(83,85,24,800,0),1050],
+    [5,scanNav,3050],
+    [2,publicStep(85,90,25,800,360.7),5050],
+    [2,publicStep(90,0,17,800,360.7),5200],
+    [7,publicEnd,5200]
+  ];
+  const run=runs.meta(packet(meta(12,1,newRecords.length,2,0,100,5200,2)));
+  for(let i=0;i<newRecords.length;i+=3){
+    const portion=newRecords.slice(i,i+3);
+    const items=portion.map(([type,record,tick],index)=>Buffer.concat([bytes('IIBB',[i+index,tick,type,record.length]),record]));
+    runs.chunk(packet(wire(13,5200,Buffer.concat([bytes('IIIIB',[12,1,i,i+portion.length,portion.length]),...items]))));
+  }
+  const rows=readRows(runs,run),header=rows[0],summary=rows.at(-1);
+  assert.equal(header.version,2);
+  assert.equal(header.firmware_version,2026112401);
+  assert.equal(header.stages[83],'末端原地转正');
+  assert.equal(header.stages[84],'停车确认');
+  assert.equal(header.stages[85],'原地扫描一圈');
+  assert.equal(header.stages[86],'回库对正完成');
+  assert.equal(header.stages[87],'保护停车');
+  assert.equal(header.reasons[26],'等待末端视觉方位');
+  assert.equal(header.reasons[27],'正在原地扫描');
+  assert.deepEqual(summary.timeline.map(step=>step.to),[80,81,83,85,90,0]);
+  const scanTransition=summary.timeline.find(step=>step.to===85);
+  assert.deepEqual([scanTransition.stage,scanTransition.reason,scanTransition.terminal_lost_ms,scanTransition.scan_angle_deg],
+    ['原地扫描一圈','末端连续 800 ms 无可用视觉',800,0]);
+  assert.deepEqual([scanTransition.frame,scanTransition.age_ms,scanTransition.dx,scanTransition.dy,scanTransition.bearing],[22,185,1,-1,7]);
+  const nav=rows.find(r=>r.type==='NAV');
+  assert.deepEqual([nav.stage,nav.stage_name,nav.target_turn,nav.scan_target_deg_s,nav.terminal_lost_ms,nav.scan_angle_deg],
+    [85,'原地扫描一圈',90,90,800,135.5]);
+  const end=rows.at(-2);
+  assert.equal(end.stage,90);
+  assert.equal(end.stage_name,'回库失败');
+  assert.equal(end.terminal_lost_ms,800);
+  assert(Math.abs(end.scan_angle_deg-360.7)<0.001);
+  assert.equal(summary.final_result,'回库失败 · 扫描一圈未取得己方物资区坐标');
+  assert.equal(summary.complete,true);
+  assert.equal(rows.at(-3).to_name,'KEY4 停车');
+
+  const live=(step,reason)=>packet(wire(1,7000,bytes('BBBBHBiiiIH',[step,reason,0,0,50,7,1650,680,0,0,0]))).mission;
+  const key2Event=packet(wire(2,7000,bytes('BB',[90,0x82])));
+  const key1Event=packet(wire(2,7020,bytes('BB',[90,2])));
+  assert.equal(key2Event.reason,2);
+  assert.equal(V.taskName(live(90,0x82)),'回库失败');
+  assert.equal(V.taskName(live(90,2)),'任务失败 / 已停车');
+  assert.equal(V.taskName(live(82,0x80)),'按视觉修位并接近');
+  assert.equal(V.taskName(live(80,0)),'KEY2 · 物资区进场对正');
+  assert.equal(packet(wire(8,7000,bytes('IBB',[5,3,85]))).step,85);
+  const events=new V.EventHistory();
+  events.add(7000,key2Event);
+  events.add(7020,key1Event);
+  assert.match(events.csv(),/"90","回库失败"/);
+  assert.match(events.csv(),/"90","任务失败 \/ 已停车"/);
+  console.log('PASS: KEY2 public stages 80–87/90, schema 2 diagnostics and JSONL, shared KEY1/KEY2 step 90, legacy schema 1');
+}
+
 function option(name){const i=process.argv.indexOf(name);return i<0?null:process.argv[i+1];}
 function firmwareFile(filename){
   const runs=new V.Key2Runs();
@@ -137,7 +219,12 @@ function firmwareFile(filename){
   assert(count>=2,'expected actual META and CHUNK packets');
   const rows=readRows(runs,run),types=rows.map(r=>r.type);
   for(const type of ['START','STEP','OBS','FIX','NAV','WHEEL','END'])assert(types.includes(type),'missing actual '+type);
-  assert.equal(rows[0].firmware_version,2026112304);
+  assert.equal(rows[0].firmware_version,2026112605);
+  assert.equal(rows[1].ex_y,7.5);
+  assert.equal(Math.hypot(rows[1].gx-rows[1].zx,rows[1].gy-rows[1].zy),50);
+  assert.equal(rows[0].schema_version,2);
+  assert(rows.filter(r=>['STEP','NAV','END'].includes(r.type))
+    .every(r=>Number.isFinite(r.terminal_lost_ms)&&Number.isFinite(r.scan_angle_deg)));
   assert.equal(rows[1].obs_max_ms,200);
   assert.equal(rows[1].max_fix,0);
   assert.equal(rows.at(-2).outputs_zero,1);
@@ -153,13 +240,13 @@ async function browserTest(){
   try{
     const page=await browser.newPage({acceptDownloads:true}),errors=[];
     page.on('pageerror',error=>errors.push(error.message));
-    const browserRows=records.map(r=>[...r]);
+    const browserRows=[publicStart,publicStep(83,85,24,800,0),records[2],records[3],scanNav,records[5],publicEnd].map(r=>[...r]);
     browserRows[0][0]=2;
     await page.addInitScript(({rows})=>{
       const little=(n,len)=>Array.from({length:len},(_,i)=>(n>>>(8*i))&255);
       const u16=n=>little(n,2),u32=n=>little(n,4),pose=(x,y,yaw)=>[...u32(x),...u32(y),...u32(yaw)];
       let seq=10,tick=10000,stream,timer,boot=0,session=0,end=false,connected=false;
-      let dropStart=true,roverState=0;
+      let dropStart=true,roverState=0,roverReason=0;
       const sent=window.motionCommands=[],requested=window.retryRequests=[],nonces=window.bootNonces=[];
       function emit(type,payload){
         if(!connected)return;
@@ -174,14 +261,15 @@ async function browserTest(){
         encoded[slot]=length;encoded.push(0);stream.enqueue(Uint8Array.from(encoded));
       }
       function emitMeta(){
-        const count=end?7:session?2:0;
-        emit(12,[...u32(boot),...u32(session),...u32(count),...u32(0),...u32(100),...u32(end?300:0),...u16(count),end?2:session?1:0,1]);
+        const count=end?7:session?5:0;
+        emit(12,[...u32(boot),...u32(session),...u32(count),...u32(0),...u32(100),...u32(end?300:0),...u16(count),end?2:session?1:0,2]);
       }
       function emitLive(){
         tick+=100;
-        emit(1,[roverState,0,0,0,...u16(50),7,...pose(1610,710,18000),...u32(12),...u16(18000)]);
+        emit(1,[roverState,roverReason,0,0,...u16(50),7,...pose(1610,710,18000),...u32(12),...u16(18000)]);
       }
-      window.key4Physically=()=>{end=true;roverState=0;emitMeta();};
+      window.setRoverMission=(step,reason)=>{roverState=step;roverReason=reason;emitLive();};
+      window.key4Physically=()=>{end=true;roverState=roverReason=0;emitMeta();};
       const fake={async open(){
         connected=true;this.readable=new ReadableStream({start(controller){stream=controller;}});
         this.writable=new WritableStream({write(bytes){
@@ -196,12 +284,12 @@ async function browserTest(){
             const [,b,s,start]=request.split(',').map(Number);requested.push(start);
             if(b!==boot||s!==session){emitMeta();return;}
             if(dropStart){dropStart=false;return;}
-            const stop=Math.min(end?7:2,start+2),out=[...u32(boot),...u32(session),...u32(start),...u32(stop),stop-start];
+            const stop=Math.min(end?7:5,start+2),out=[...u32(boot),...u32(session),...u32(start),...u32(stop),stop-start];
             for(let i=start;i<stop;i++)out.push(...u32(i),...u32([100,105,155,230,245,250,300][i]),i+1,rows[i].length,...rows[i]);
             emit(13,out);
           }else if(request.includes(',K,2*')){
-            sent.push(request);session=1;roverState=80;end=false;emitMeta();
-            emit(8,[...u32(Number(request.split(',')[1])),0,80]);
+            sent.push(request);session=1;roverState=85;roverReason=0x80;end=false;emitMeta();
+            emit(8,[...u32(Number(request.split(',')[1])),0,85]);
           }
         }});
         emitLive();timer=setInterval(emitLive,100);
@@ -212,9 +300,25 @@ async function browserTest(){
     await page.locator('#connect').click();
     await page.locator('#key2-state').filter({hasText:'等待 KEY2 启动'}).waitFor();
     await page.locator('#remote-key2').click();
-    await page.locator('#key2-detail').filter({hasText:'已收 2 / 2 条'}).waitFor();
+    await page.locator('#task-state').filter({hasText:'任务号 85 · 原地扫描一圈'}).waitFor();
+    await page.locator('#key2-detail').filter({hasText:'已收 5 / 5 条'}).waitFor();
+    const scanDetail=await page.locator('#key2-detail').textContent();
+    assert.match(scanDetail,/末端失视 800 ms.*已扫 135.5° \/ 360°.*目标 90.0°\/s/);
     assert.equal(await page.evaluate(()=>motionCommands.length),1);
     assert.deepEqual((await page.evaluate(()=>retryRequests)).slice(0,2),[0,0]);
+    const taskReason=page.locator('#task-reason');
+    const protectionCases=[
+      [87,0x86,'发现危险物，已保护停车。排除后按 KEY4 结束本趟，再按 KEY2 重试。'],
+      [87,0x92,'车体位姿或 IMU 航向不可用，已保护停车。恢复后按 KEY4 结束本趟，再按 KEY2 重试。'],
+      [10,6,'发现危险物，停车等待，移除后继续']
+    ];
+    for(const [step,reason,message] of protectionCases){
+      await page.evaluate(([step,reason])=>setRoverMission(step,reason),[step,reason]);
+      await taskReason.filter({hasText:message}).waitFor();
+      assert.equal(await taskReason.textContent(),message);
+    }
+    console.log('PASS: Edge live KEY2 protection prompts for hazard and IMU/pose, legacy KEY1 hazard prompt');
+    await page.evaluate(()=>setRoverMission(85,0x80));
     const oldNonce=await page.evaluate(()=>bootNonces[0]);
     await page.locator('#connect').click();
     await page.locator('#key2-state').filter({hasText:'等待重新连接'}).waitFor();
@@ -228,6 +332,9 @@ async function browserTest(){
     assert.equal(jsonl.at(-1).complete,true);
     assert.equal(jsonl.at(-1).records,7);
     assert.equal(jsonl[0].boot_id,oldNonce);
+    assert.equal(jsonl[0].schema_version,2);
+    assert.equal(jsonl.find(r=>r.type==='NAV').scan_target_deg_s,90);
+    assert.match(jsonl.at(-1).final_result,/扫描一圈未取得己方物资区坐标/);
     assert.equal(jsonl.find(r=>r.type==='START').source,2);
     assert.match(download.suggestedFilename(),/^KEY2-物资区对正-.+\.jsonl$/);
     await page.waitForTimeout(1100); // Allow the page's normal periodic IndexedDB write.
@@ -242,6 +349,7 @@ async function browserTest(){
 }
 
 test();
+testPublicStages();
 const input=option('--firmware');
 if(input)firmwareFile(input);
 if(process.argv.includes('--browser'))browserTest().catch(error=>{console.error(error);process.exitCode=1;});

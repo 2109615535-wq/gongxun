@@ -11,6 +11,11 @@
 /* 长度单位 cm；轮序：左前2、右前1、左后3、右后4。
  * 车体系：右为+x，前为+y；航向角从初始朝向起，顺时针为正。
  */
+#define ODOM_ENCODER_COUNTS_PER_REV 40810U
+#define ODOM_LATERAL_SCALE 1.0349f
+#define ODOM_FORWARD_SCALE 1.028666f
+#define TASK_DEFAULT_SPEED_CM_S 50.0f
+#define ODOM_PERIOD_MS 20U
 #define wheel_X_length 23.6f    /* 左右轮中心的完整间距，需核实实车尺寸 */
 #define wheel_Y_length 8.8f    /* 前后轮中心的完整间距，需核实实车尺寸 */
 #define wheel_diameter 6.0f     /* 轮子直径 cm */
@@ -106,6 +111,9 @@ uint8_t task_start_hui_ku(uint8_t source, uint8_t blocked);
 void task_stop(void); /* Normal stop and release. */
 void task_emergency_stop(void); /* KEY4 immediate stop and release. */
 void task_prepare(void);
+void task_set_claw(int16_t angle);
+void task_follow_green(float angle, uint32_t frame, float distance_cm);
+void task_reset_green_chase(void);
 TaskResult task_search(void);
 
 TaskResult task_approach(void);

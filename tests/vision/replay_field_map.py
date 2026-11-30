@@ -149,9 +149,10 @@ def read_frames(path):
                     continue
                 distance_mm = obj["d_mm"]
                 distance = distance_mm / 10.0 if distance_mm >= 0 else math.hypot(x, y)
+                forward = y + 7.5  # Camera is ahead of the wheel centre (cm).
                 detections.append(Detection(
-                    rx + x * cosine + y * sine,
-                    ry - x * sine + y * cosine,
+                    rx + x * cosine + forward * sine,
+                    ry - x * sine + forward * cosine,
                     distance,
                     round(10 * x), round(10 * y), distance_mm,
                 ))

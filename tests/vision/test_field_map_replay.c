@@ -26,6 +26,12 @@ static void record_position(uint32_t tick, float x, float y, int first)
     field_map_record(tick, x, y, 0);
 }
 
+static int in_reference_sector(double x,double y)
+{
+    double r=hypot(x,y);
+    return r>=20.0-1e-6 && r<=150.0+1e-6 && fabs(atan2(x,y))*180.0/3.141592653589793<=40.0+1e-6;
+}
+
 static void replay(const char *path)
 {
     unsigned observations[2][FIELD_TRACK_CAPACITY+1U] = {{0}};
@@ -34,7 +40,8 @@ static void replay(const char *path)
     unsigned frame_capacity = 0;
     unsigned line_number = 0, frames = 0, track_count = 0;
     char line[1024];
-    unsigned group, id;
+    unsigned group, id, sector_count=0, sector_peak=0, sector_accepted=0, usable=0;
+    double sector_xy[FIELD_TRACK_CAPACITY][2];
     FILE *input = fopen(path, "r");
     require(input != NULL, path, 0, "could not open replay fixture");
     while (fgets(line, sizeof(line), input)) {
@@ -114,16 +121,41 @@ static void replay(const char *path)
         ++frames;
         apply_frame(&observation, fresh && aligned ? &observed : NULL);
 
+        if (fresh && aligned) {
+            unsigned n=0,j;
+            double yaw=yaw_deg*(3.141592653589793/180.0), c=cos(yaw), s=sin(yaw);
+            ++usable;
+            for (j=0; j<sector_count; ++j) {
+                double dx=sector_xy[j][0]-observed.x, dy=sector_xy[j][1]-observed.y;
+                if (!in_reference_sector(dx*c-dy*s,dx*s+dy*c-7.5)) {
+                    sector_xy[n][0]=sector_xy[j][0];sector_xy[n++][1]=sector_xy[j][1];
+                }
+            }
+            for (j=0; j<count; ++j) {
+                double x=observation.objects[j].x_mm/10.0, y=observation.objects[j].y_mm/10.0;
+                if (!in_reference_sector(x,y) || n==FIELD_TRACK_CAPACITY) continue;
+                sector_xy[n][0]=observed.x+x*c+(y+7.5)*s;
+                sector_xy[n++][1]=observed.y-x*s+(y+7.5)*c;
+                ++sector_accepted;
+            }
+            sector_count=n;
+            if (n>sector_peak) sector_peak=n;
+        }
+        require(field_material_map.count==sector_count,path,line_number,"sector count mismatch");
+        for (i=0;i<sector_count;++i)
+            require(fabs(field_material_map.points[i].x-sector_xy[i][0])<0.002 &&
+                    fabs(field_material_map.points[i].y-sector_xy[i][1])<0.002,
+                    path,line_number,"sector position mismatch");
         for (i = 0; i < count; ++i) {
             const FieldPoint *point = &field_map.points[i];
             const VisionObject *object = &observation.objects[i];
             const double yaw = yaw_deg * (3.14159265358979323846 / 180.0);
-            const double x = object->x_mm * 0.1, y = object->y_mm * 0.1;
+            const double x = object->x_mm * 0.1, y = object->y_mm * 0.1 + 7.5;
             const double world_x = observed.x + x * cos(yaw) + y * sin(yaw);
             const double world_y = observed.y - x * sin(yaw) + y * cos(yaw);
             require(point->present && fabs(point->x - world_x) < 0.002 &&
                     fabs(point->y - world_y) < 0.002, path, line_number,
-                    "raw field point did not match the zero-extrinsic projection");
+                    "raw field point did not match the wheel-centred projection");
             id = expected_id[i];
             if (point->track_id != id) {
                 fprintf(stderr, "%s:%u: tick=%" PRIu32 " frame=%" PRIu32
@@ -147,6 +179,7 @@ static void replay(const char *path)
 
     printf("PASS %s: %u status rows, %u distinct upper frames, %u formal IDs\n",
            path, line_number, frames, track_count);
+    printf("  sector: usable=%u accepted=%u peak=%u final=%u\n",usable,sector_accepted,sector_peak,sector_count);
     printf("  pending: near=%u far=%u\n", observations[0][0], observations[1][0]);
     for (id = 1; id <= track_count; ++id) {
         require(field_tracks[id-1].id == id &&

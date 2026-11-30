@@ -632,12 +632,25 @@ int main(void)
     assert(faraway_init());
     command("GET\r\n");
     for(i=0;!wire_find(wire,wire_size,WIRE_INFO,&info) && i<100;i++) advance_uart(10);
-    assert(i<100 && info.length==30 && wire_u32(info.payload+20)==0);
+    assert(i<100 && info.length==34 && wire_u32(info.payload+20)==75 && wire_u32(info.payload+30)==0);
     for(offset=0;wire_next(wire,wire_size,&offset,&info);)
         if(info.type==WIRE_INFO) wire_vector("info",wire+offset-info.encoded_size,info.encoded_size);
     full_sync();
     history_and_events();
     check_map_deltas();
-    return 0;
+    command("MSEC\n");
+    reset_wire();
+    for(i=0;i<180;i++) {
+        advance_uart(10);
+        for(offset=0;wire_next(wire,wire_size,&offset,&info);) {
+            if(info.type!=WIRE_STATS || info.length==47) continue;
+            assert(info.length==70 && info.payload[47]==40 && info.payload[48]==20 && info.payload[49]==150);
+            assert(info.payload[62]==1 && info.payload[63]==1 && info.payload[65]==VISION_GREEN);
+            wire_vector("sector-stats",wire+offset-info.encoded_size,info.encoded_size);
+            return 0;
+        }
+    }
+    assert(0 && "sector map not sent");
+    return 1;
 }
 #endif

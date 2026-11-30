@@ -451,6 +451,11 @@
               <FilePath>../Core/Src/hui_ku.c</FilePath>
             </File>
             <File>
+              <FileName>first_delivery.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/first_delivery.c</FilePath>
+            </File>
+            <File>
               <FileName>encoder.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/encoder.c</FilePath>

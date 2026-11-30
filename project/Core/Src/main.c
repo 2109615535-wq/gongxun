@@ -131,6 +131,10 @@ int main(void)
 {
 
     /* USER CODE BEGIN 1 */
+    faraway_set_reset_flags(RCC->CSR & (RCC_CSR_BORRSTF | RCC_CSR_PINRSTF | RCC_CSR_PORRSTF |
+                                         RCC_CSR_SFTRSTF | RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF |
+                                         RCC_CSR_LPWRRSTF));
+    __HAL_RCC_CLEAR_RESET_FLAGS();
     /* USER CODE END 1 */
 
     /* MCU Configuration--------------------------------------------------------*/
@@ -187,7 +191,7 @@ int main(void)
     MotorEnable2(0);
     MotorEnable3(0);
     MotorEnable4(0);
-    scheduler_add_task(position_encoder, 20U, 2U);
+    scheduler_add_task(position_encoder, ODOM_PERIOD_MS, 2U);
     scheduler_add_task(motor_process, 20U, 2U);
 
 

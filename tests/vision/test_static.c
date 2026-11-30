@@ -13,6 +13,7 @@
 #include "../../../project/Core/Src/key.c"
 #include "../../../project/Core/Src/decode_move.c"
 #include "../../../project/Core/Src/hui_ku.c"
+#include "../../../project/Core/Src/first_delivery.c"
 
 enum {
     WIRE_LIVE=1, WIRE_EVENT, WIRE_TRACK, WIRE_HISTORY, WIRE_INFO, WIRE_STATS,
@@ -96,7 +97,9 @@ static inline void wire_vector(const char *name, const void *data, unsigned size
 
 TIM_HandleTypeDef htim1;
 UART_HandleTypeDef huart5 = { UART5 };
+#ifndef FD_REAL_UART6
 VisionResult vision;
+#endif
 TIM_HandleTypeDef htim9;
 static uint16_t pressed_pin;
 Encoder_t encoder1, encoder2, encoder3, encoder4;
@@ -135,7 +138,9 @@ int HAL_TIM_PWM_Start(TIM_HandleTypeDef *h, uint32_t c) { (void)h; (void)c; retu
 void encoder_process(void) { }
 int64_t encoder_get_count(const Encoder_t *e) { return e->count; }
 int32_t encoder_get_speed(const Encoder_t *e) { return e->speed; }
+#ifndef FD_REAL_UART6
 void vision_uart_tx_complete(UART_HandleTypeDef *h) { (void)h; }
+#endif
 int HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *p, uint16_t n)
 { (void)h; (void)p; (void)n; return HAL_OK; }
 int HAL_UART_Transmit_IT(UART_HandleTypeDef *h, uint8_t *p, uint16_t n)
@@ -254,10 +259,10 @@ static void wheel_limit_tests(void)
     drive(50,400);advance_motors(100);assert(pid_motor2.target>expected2);
     drive(50,0);advance_motors(100);assert(fabsf(pid_motor1.target-50.0f/1.028666f*factor)<.001f);
     rotation=(wheel_X_length+wheel_Y_length)*0.5f*180.0f*3.1415926f/180.0f;
-    base[0]=(50.0f/1.028666f-20.0f/0.952092f-rotation)*factor;
-    base[1]=(50.0f/1.028666f+20.0f/0.952092f+rotation)*factor;
-    base[2]=(50.0f/1.028666f-20.0f/0.952092f+rotation)*factor;
-    base[3]=(50.0f/1.028666f+20.0f/0.952092f-rotation)*factor;
+    base[0]=(50.0f/1.028666f-20.0f/1.0349f-rotation)*factor;
+    base[1]=(50.0f/1.028666f+20.0f/1.0349f+rotation)*factor;
+    base[2]=(50.0f/1.028666f-20.0f/1.0349f+rotation)*factor;
+    base[3]=(50.0f/1.028666f+20.0f/1.0349f-rotation)*factor;
     for(i=0;i<4;i++)if(fabsf(base[i])>peak)peak=fabsf(base[i]);
     body_move(500,200,1800);advance_motors(250);scale=900.0f/peak;
     for(i=0;i<4;i++)assert(fabsf(wheel_applied[i]*factor)<=900.001f && fabsf(wheel_applied[i]*factor-base[i]*scale)<.001f);
@@ -423,7 +428,9 @@ static void control_command_tests(void)
     command(text);assert(step==0);stopped();expect_ack(100,4,0);
     command("C1,102,G,2000,1800,500*0000\n");assert(step==0);stopped();
     strcpy(body,"C1,103,K,3");snprintf(text,sizeof(text),"%s*%04X\n",body,VSP_Crc16((uint8_t*)body,(uint16_t)strlen(body)));
-    command(text);assert(step==0 && command_status==1);
+    command(text);assert(step==FD_INIT && command_status==0 && first_delivery_controls());
+    expect_ack(103,0,FD_INIT);
+    key_press(key4_Pin);assert(step==0 && !first_delivery_controls());stopped();
     pressed_pin=key4_Pin;
     strcpy(body,"C1,104,G,2000,1800,500");snprintf(text,sizeof(text),"%s*%04X\n",body,VSP_Crc16((uint8_t*)body,(uint16_t)strlen(body)));
     command(text);assert(step==0 && command_status==2);pressed_pin=0;
@@ -438,7 +445,7 @@ static void control_command_tests(void)
     field_map.robot.x=200;field_map.robot.y=180;body_motion.forward=body_motion.right=body_motion.turn=0;
     move();assert(step==51);move();stopping_requested();
     task_emergency_stop();command_seen=0;reset_wire();
-    puts("PASS: UART5 checksummed goto/KEY1-4, duplicate/stale motion rejection, old KEY4 still stops, physical KEY4 priority, unbound KEY3, cargo preserved and case50/51 arrival");
+    puts("PASS: UART5 checksummed goto/KEY1-4, duplicate/stale motion rejection, old KEY4 still stops, physical KEY4 priority, KEY3 starts first delivery, cargo preserved and case50/51 arrival");
 }
 static void mission_tests(void)
 {
@@ -1182,7 +1189,8 @@ int main(void)
     const uint8_t *upper, *lower, *item;
     Servo_Init(); assert(Servo_GetAngle()==50 && htim9.compare[0]==1056);
     Servo_SetAngle(120,0); assert(Servo_GetAngle()==120 && htim9.compare[0]==1833);
-    pressed_pin=key3_Pin;Key_Update();Key_Update();assert(Servo_GetAngle()==120);
+    pressed_pin=key3_Pin;Key_Update();Key_Update();assert(step==FD_INIT && first_delivery_controls());
+    key_press(key4_Pin);assert(step==0 && !first_delivery_controls());
     Servo_SetAngle(50,0); assert(Servo_GetAngle()==50);
     pressed_pin=0;Key_Update();Key_Update();
     Motor_Init(); assert(enabled_calls == 0);

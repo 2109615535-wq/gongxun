@@ -33,7 +33,7 @@ static void zone_observation(uint32_t id, uint32_t captured, float actual_x,
     const float dx = zone_x - actual_x;
     const float dy = zone_y - actual_y;
     const float x = dx * cosf(yaw) - dy * sinf(yaw);
-    const float y = dx * sinf(yaw) + dy * cosf(yaw);
+    const float y = dx * sinf(yaw) + dy * cosf(yaw) - 7.5f; /* Upper-camera origin. */
     memset(upper, 0, sizeof(*upper));
     upper->frame_id = id;
     upper->updated_ms = tick;
@@ -82,7 +82,7 @@ static void key2_meta(WireFrame *meta, uint32_t nonce)
     char request[36];
     snprintf(request, sizeof(request), "KRUN?,%lu\n", (unsigned long)nonce);
     key2_request(request, KEY2_META_WIRE, meta);
-    assert(meta->length == 28 && meta->payload[27] == 1);
+    assert(meta->length == 28 && meta->payload[27] == 2);
 }
 
 static void emit_key2_wire(const char *label, unsigned type)
@@ -233,17 +233,32 @@ static void geometry_and_keys(int emit)
                      zone_y < fixture_goal_y ? VISION_RED_MATERIAL_ZONE : VISION_BLUE_MATERIAL_ZONE);
     move();
     same_coordinate(field_map.robot.x, initial_x + 8);
-    for (i = 0; i < 40; ++i) {
+    assert(step == HUI_SEEK && motor_drive_enabled);
+    for (i = 0; i < 50; ++i) {
         tick += 20;
-        sample_pose(initial_x + 4, initial_y + 1, yaw);
+        sample_pose(initial_x + 4, initial_y + 1 + (zone_y < fixture_goal_y ? -1.0f : 1.0f) * (.35f * i), yaw);
         move();
         motor_process();
+        assert(step == HUI_SEEK && motor_drive_enabled);
+        assert(hypotf(body_motion.target_forward, body_motion.target_right) > 1.0f);
     }
-    assert(fabsf(body_motion.target_forward) < .01f && fabsf(body_motion.target_right) < .01f);
-    puts("PASS KEY2: wrong team ignored, prolonged outage stops translation to reacquire");
+    puts("PASS KEY2 82 -> 81: over 800 ms and 15 cm without usable vision; keeps approaching");
 
-    /* Put odometry at the survey point to test arrival. The control does not
-       start a push or release routine, and must stay recorded until KEY4. */
+    /* Reach the estimated point, then cross the terminal visual deadline.
+       The aligned visual observation completes the same run after scanning. */
+    tick += 20;
+    sample_pose(zone_x - 4, fixture_goal_y + 3, aligned_yaw);
+    move();
+    assert(step == HUI_ALIGN || step == HUI_CONFIRM);
+    tick += 800;
+    sample_pose(zone_x - 4, fixture_goal_y + 3, aligned_yaw);
+    move();
+    assert(step == HUI_REACQUIRE && motor_drive_enabled && body_motion.target_turn == 90.0f);
+    tick += 100;
+    sample_pose(zone_x - 4, fixture_goal_y + 3, aligned_yaw + 10.0f * DEG_RAD);
+    move();
+    motor_process();
+    assert(step == HUI_REACQUIRE && body_motion.target_turn == 90.0f);
     for (i = 0; i < 25; ++i) {
         tick += 20;
         sample_pose(zone_x - 4, fixture_goal_y + 3, aligned_yaw);
@@ -252,7 +267,7 @@ static void geometry_and_keys(int emit)
         move();
         motor_process();
     }
-    assert(hui_log_active() && hui_ku_stage() == HUI_COMPLETE);
+    assert(hui_log_active() && hui_ku_stage() == HUI_COMPLETE && step == HUI_COMPLETE);
     stopped();
     assert(servo_angle == 50);
     if (!emit) {
@@ -334,12 +349,19 @@ static void large_zone_fix_field_boundary(void)
     sample_pose(zone_x, fixture_goal_y, yaw);
     key_press(key2_Pin);
     assert(step == HUI_KU_TASK_STEP && hui_log_active());
+    move();
+    assert(step == HUI_SEEK);
+    move();
+    assert(step == HUI_ALIGN);
+    stopped();
 
     tick += 20;
     sample_pose(zone_x, fixture_goal_y, yaw);
     zone_observation(++zone_frame_id, tick, zone_x, inside_y, yaw, return_zone->kind);
     move();
     assert(fabsf(correction) > 50.0f && run.fixes == 1 && run.obs_reason == REASON_FIX);
+    assert(step == HUI_VISUAL && motor_drive_enabled &&
+           hypotf(body_motion.target_forward, body_motion.target_right) > 1.0f);
     same_coordinate(field_map.robot.x, zone_x);
     same_coordinate(field_map.robot.y, inside_y);
 
@@ -372,13 +394,102 @@ static void terminal_setup(float x, float y, float yaw)
     assert(step == HUI_KU_TASK_STEP && hui_log_active());
 }
 
+static void wheel_centre_stop_distance(void)
+{
+    const int blue = zone_y < fixture_goal_y;
+    const float yaw = blue ? RETURN_PI : 0.0f;
+    const float distant_y = fixture_goal_y + (blue ? 7.5f : -7.5f);
+
+    terminal_setup(zone_x, fixture_goal_y, yaw);
+    zone_observation(++zone_frame_id, tick, zone_x, distant_y, yaw, return_zone->kind);
+    assert(vision.upper.objects[0].y_mm == 500);
+    move();
+    same_coordinate(field_map.robot.y, distant_y);
+    assert(step == HUI_VISUAL && body_motion.target_forward > 0);
+
+    for (unsigned i = 0; i < 16 && step != HUI_COMPLETE; ++i) {
+        tick += 20;
+        sample_pose(zone_x, fixture_goal_y, yaw);
+        zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, yaw, return_zone->kind);
+        assert(vision.upper.objects[0].y_mm == 425);
+        move();
+        motor_process();
+    }
+    same_coordinate(field_map.robot.x, zone_x);
+    same_coordinate(field_map.robot.y, fixture_goal_y);
+    assert(step == HUI_COMPLETE && fabsf(fixture_goal_y - zone_y) == 50.0f);
+    stopped();
+    key_press(key4_Pin);
+    puts("PASS KEY2: camera 500 mm means wheel centre 57.5 cm and forward motion; camera 425 mm confirms wheel centre at 50 cm");
+}
+
+static void vision_at_start(int wait_for_pose)
+{
+    const float y = fixture_goal_y + (zone_y < fixture_goal_y ? 45.0f : -45.0f);
+    const float yaw = zone_y < fixture_goal_y ? RETURN_PI : 0.0f;
+    uint32_t frame;
+    ++tick;
+    memset(&vision, 0, sizeof(vision));
+    field_map_reset(tick);
+    sample_pose(zone_x, y, yaw);
+    if (wait_for_pose) {
+        field_map.heading_valid = 0;
+        key_press(key2_Pin);
+    }
+    frame = ++zone_frame_id;
+    zone_observation(frame, tick, zone_x + 7.0f, y, yaw, return_zone->kind);
+    vision.upper.objects[0].distance_valid = 0;
+    if (wait_for_pose) {
+        move();
+        assert(step == HUI_INIT && run.fixes == 0);
+        stopped();
+        tick += 20;
+        sample_pose(zone_x, y, yaw);
+    } else key_press(key2_Pin);
+    assert(step == HUI_INIT && hui_log_active());
+    move();
+    assert(step == HUI_VISUAL && run.fixes == 1 && motor_drive_enabled);
+    same_coordinate(field_map.robot.x, zone_x + 7.0f);
+    tick += 20;
+    sample_pose(zone_x, y, yaw);
+    zone_observation(frame, tick, zone_x + 14.0f, y, yaw, return_zone->kind);
+    move();
+    assert(run.fixes == 1 && motor_drive_enabled);
+    same_coordinate(field_map.robot.x, zone_x + 7.0f);
+    key_press(key4_Pin);
+    stopped();
+    printf("PASS KEY2 80 -> 82: a fresh frame received %s applies once when pose is ready\n",
+           wait_for_pose ? "while waiting for pose" : "before KEY2");
+}
+
+static void visionless_approach(void)
+{
+    const float sign = zone_y < fixture_goal_y ? 1.0f : -1.0f;
+    const float yaw = sign > 0.0f ? RETURN_PI : 0.0f;
+    terminal_setup(zone_x, fixture_goal_y + sign * 45.0f, yaw);
+    tick += IMU_TIMEOUT_MS + 1U;
+    move();
+    assert(step == HUI_INIT);
+    stopped();
+    for (unsigned i = 0; i <= 50U; ++i) {
+        tick += 20;
+        sample_pose(zone_x, fixture_goal_y + sign * (45.0f - .4f * i), yaw);
+        move();
+        assert(step == HUI_SEEK && run.fixes == 0 && motor_drive_enabled &&
+               body_motion.target_forward > 1.0f);
+    }
+    key_press(key4_Pin);
+    stopped();
+    puts("PASS KEY2 80 -> 81: initial pose wait, then 1 s and 20 cm of blind approach with zero fixes");
+}
+
 typedef struct {
     unsigned long frame, captured, applied;
     float yaw, angle;
     long x_mm, y_mm;
 } TerminalFix;
 
-static void terminal_log_replay(const char *path)
+static void terminal_log_replay(const char *path, int test_terminal_timing)
 {
     const float x = zone_x + .8f, y = fixture_goal_y;
     unsigned long start_tick, before_tick, after_tick, interrupted_frame;
@@ -406,10 +517,14 @@ static void terminal_log_replay(const char *path)
     }
     fclose(fixture);
 
-    /* Keep the terminal position fixed, replay measured exposure headings and
-     * camera XY/angles, and let the real controller run at its 20 ms cadence. */
+    /* The original stationary recording is about 50 cm from the CAMERA.
+     * In the timing-only case, move the injected Y 75 mm closer to exercise
+     * terminal control at the wheel-centred goal with the recorded angles. */
     yaw = fixes[0].yaw * DEG_RAD;
     terminal_setup(x, y, yaw);
+    move();
+    move();
+    assert(step == HUI_ALIGN);
     begin = tick;
     for (unsigned long source_tick = fixes[0].captured;
          source_tick <= fixes[count - 1].applied + 20; ++source_tick) {
@@ -426,7 +541,7 @@ static void terminal_log_replay(const char *path)
             uint32_t exposed = begin + (uint32_t)(fix->captured - fixes[0].captured);
             zone_observation((uint32_t)fix->frame, exposed, x, y, yaw, return_zone->kind);
             vision.upper.objects[0].x_mm = (int32_t)fix->x_mm;
-            vision.upper.objects[0].y_mm = (int32_t)fix->y_mm;
+            vision.upper.objects[0].y_mm = (int32_t)fix->y_mm - (test_terminal_timing ? 75 : 0);
             vision.upper.objects[0].angle = fix->angle;
             vision.upper.objects[0].distance_valid = 0;
             hui_ku_observe_upper();
@@ -435,12 +550,18 @@ static void terminal_log_replay(const char *path)
         if (!control_cycle || !apply) continue;
         move();
         motor_process();
-        if (hui_ku_stage() != HUI_CONFIRM || !motor_drive_enabled) {
+        if (!test_terminal_timing) {
+            assert((step == HUI_SEEK || step == HUI_VISUAL) && motor_drive_enabled);
+            assert(body_motion.target_forward > 0 && goal_y() < -HUI_POS_TOL_CM);
+            ++checked;
+            continue;
+        }
+        if (hui_ku_stage() != HUI_ALIGN || step != HUI_ALIGN || !motor_drive_enabled) {
             fprintf(stderr, "KEY2 terminal replay tick %lu frame %lu: stage=%d drive=%d reason=%u X=%.3f Y=%.3f bearing=%.3f\n",
                     source_tick, (unsigned long)run.good_frame, hui_ku_stage(), motor_drive_enabled,
                     run.reason, field_map.robot.x, field_map.robot.y, run.bearing);
         }
-        assert(hui_ku_stage() == HUI_CONFIRM && motor_drive_enabled);
+        assert(hui_ku_stage() == HUI_ALIGN && step == HUI_ALIGN && motor_drive_enabled);
         terminal_assert_no_translation();
         assert(body_motion.target_turn < -5.0f);
         if (source_tick == before_tick || source_tick == after_tick) {
@@ -453,23 +574,57 @@ static void terminal_log_replay(const char *path)
         }
         ++checked;
     }
-    assert(apply == count && turn_before < -16 && turn_before > -20 && age_after >= HUI_OBS_MAX_MS);
-    assert(fabsf(turn_before - turn_after) < .2f);
-    printf("PASS KEY2 terminal real timing: %.3f-%.3f s, %u fixes, max apply gap %u ms, %u continuous turn cycles without translation\n",
-           (fixes[0].applied - start_tick) * .001, (fixes[count - 1].applied - start_tick) * .001,
-           count, longest_gap, checked);
-    printf("PASS KEY2 terminal frame %lu: at %.3f s turn %.2f deg/s; at %.3f s age %lu ms and turn %.2f deg/s\n",
-           interrupted_frame, (before_tick - start_tick) * .001, turn_before,
-           (after_tick - start_tick) * .001, (unsigned long)age_after, turn_after);
+    assert(apply == count && checked);
+    if (!test_terminal_timing) {
+        printf("PASS KEY2 original camera data: %u fixes and %u approach cycles; old stopping point requires further forward travel\n", apply, checked);
+    } else {
+        assert(fabsf(turn_before + 28.24f) < .2f && age_after >= HUI_OBS_MAX_MS);
+        assert(fabsf(turn_before - turn_after) < .2f);
+        printf("PASS KEY2 terminal recorded timing with adjusted Y: %.3f-%.3f s, %u fixes, max apply gap %u ms, %u continuous turn cycles without translation\n",
+               (fixes[0].applied - start_tick) * .001, (fixes[count - 1].applied - start_tick) * .001,
+               count, longest_gap, checked);
+        printf("PASS KEY2 terminal frame %lu: at %.3f s turn %.2f deg/s; at %.3f s age %lu ms and turn %.2f deg/s\n",
+               interrupted_frame, (before_tick - start_tick) * .001, turn_before,
+               (after_tick - start_tick) * .001, (unsigned long)age_after, turn_after);
+    }
     key_press(key4_Pin);
     stopped();
     free(fixes);
+}
+
+static void near_approach_speed(void)
+{
+    const int blue = zone_y < fixture_goal_y;
+    const float yaw = blue ? RETURN_PI : 0.0f;
+    const float side = blue ? 1.0f : -1.0f;
+    const float near_y = fixture_goal_y + side * 5.0f;
+
+    terminal_setup(zone_x, fixture_goal_y + side * 12.0f, yaw);
+    move();
+    assert(hui_ku_stage() == HUI_SEEK && fabsf(body_motion.target_forward - 50.0f) < .1f);
+
+    tick += 20;
+    sample_pose(zone_x, near_y, yaw);
+    move();
+    assert(hui_ku_stage() == HUI_SEEK && fabsf(body_motion.target_forward - 25.0f) < .1f);
+
+    tick += 20;
+    sample_pose(zone_x, near_y, yaw + 7.06f * DEG_RAD);
+    move();
+    assert(fabsf(hypotf(body_motion.target_forward, body_motion.target_right) - 25.0f) < .1f);
+    assert(fabsf(body_motion.target_turn + 17.65f) < .1f);
+
+    key_press(key4_Pin);
+    stopped();
+    puts("PASS KEY2 approach: 25 cm/s at 5 cm, 50 cm/s at 12 cm, approach yaw gain retained");
 }
 
 static void terminal_yaw_confirmation(void)
 {
     const float yaw = zone_y < fixture_goal_y ? RETURN_PI : 0.0f;
     const float initial_yaw = yaw + 7.06f * DEG_RAD;
+    const float camera_angle = atan2f(-50.0f * sinf(7.06f * DEG_RAD),
+                                      50.0f * cosf(7.06f * DEG_RAD) - 7.5f) / DEG_RAD;
     uint32_t captured;
     float raw_yaw;
 
@@ -479,13 +634,16 @@ static void terminal_yaw_confirmation(void)
     sample_pose(zone_x, fixture_goal_y, initial_yaw);
     zone_observation(++zone_frame_id, captured, zone_x, fixture_goal_y, initial_yaw, return_zone->kind);
     move();
-    assert(hui_ku_stage() == HUI_CONFIRM && fabsf(body_motion.target_turn + 17.65f) < .1f);
+    if (step == HUI_VISUAL) move(); /* Allow the public initialization transition. */
+    assert(hui_ku_stage() == HUI_ALIGN && step == HUI_ALIGN && fabsf(body_motion.target_turn - 5.0f * camera_angle) < .1f);
     terminal_assert_no_translation();
 
+    /* A reference stays eligible even when the independent statistic is zero. */
+    run.fixes = 0;
     tick += 20;
     sample_pose(zone_x, fixture_goal_y, initial_yaw);
     move();
-    assert(motor_drive_enabled && fabsf(body_motion.target_turn + 17.65f) < .1f);
+    assert(motor_drive_enabled && fabsf(body_motion.target_turn - 5.0f * camera_angle) < .1f);
     terminal_assert_no_translation();
 
     /* Simulate the latest IMU arriving one scheduler interval before the
@@ -494,14 +652,15 @@ static void terminal_yaw_confirmation(void)
     raw_yaw = yaw / DEG_RAD;
     imu_sample(raw_yaw);
     move();
-    assert(hui_ku_stage() == HUI_CONFIRM && fabsf(run.bearing) < .1f);
+    assert(hui_ku_stage() == HUI_CONFIRM && fabsf(run.bearing - (camera_angle + 7.06f)) < .1f);
     stopped();
 
     tick += 20;
     sample_pose(zone_x, fixture_goal_y, yaw + 3.0f * DEG_RAD);
     move();
-    assert(hui_ku_stage() == HUI_CONFIRM && fabsf(run.bearing) > HUI_ANGLE_TOL_DEG);
-    stopped(); /* IMU drift alone cannot restart rotation after the stop latch. */
+    assert(hui_ku_stage() == HUI_ALIGN && step == HUI_ALIGN && fabsf(run.bearing) > HUI_ANGLE_TOL_DEG);
+    assert(motor_drive_enabled && body_motion.target_turn < -8.0f);
+    terminal_assert_no_translation();
 
     encoder1.speed = 20000;
     for (unsigned i = 0; i < 15; ++i) {
@@ -521,6 +680,18 @@ static void terminal_yaw_confirmation(void)
         assert(hui_ku_stage() == HUI_CONFIRM);
         stopped();
     }
+    /* A recent exposure can have a large raw error even after IMU convergence. */
+    tick += 20;
+    captured = tick;
+    sample_pose(zone_x, fixture_goal_y, initial_yaw);
+    tick += 20;
+    sample_pose(zone_x, fixture_goal_y, yaw);
+    zone_observation(++zone_frame_id, captured, zone_x, fixture_goal_y, initial_yaw, return_zone->kind);
+    move();
+    assert(step == HUI_CONFIRM && fabsf(run.good_angle) > HUI_ANGLE_TOL_DEG &&
+           fabsf(run.bearing - (camera_angle + 7.06f)) < .1f);
+    stopped();
+
     tick += 20;
     sample_pose(zone_x, fixture_goal_y, yaw);
     zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, yaw, return_zone->kind);
@@ -531,52 +702,276 @@ static void terminal_yaw_confirmation(void)
     puts("PASS KEY2 terminal simulated yaw: +7.06 deg heading error corrected by IMU, stopped in same cycle, waits for fresh fix and 200 ms settled wheels");
 }
 
-static void terminal_yaw_protection(void)
+static const uint8_t *end_state(HuiKuStage prior, uint32_t outcome)
 {
-    const float yaw = (zone_y < fixture_goal_y ? RETURN_PI : 0.0f) + 7.06f * DEG_RAD;
-    uint32_t captured;
-
-    terminal_setup(zone_x, fixture_goal_y, yaw);
-    captured = ++tick;
-    sample_pose(zone_x, fixture_goal_y, yaw);
-    zone_observation(++zone_frame_id, captured, zone_x, fixture_goal_y, yaw, return_zone->kind);
-    move();
-    assert(motor_drive_enabled);
-
-    tick += 210;
-    sample_pose(zone_x, fixture_goal_y, yaw);
-    hui_ku_update(1);
-    assert(hui_ku_stage() == HUI_PROTECT && run.reason == REASON_HAZARD);
+    const uint8_t *record = hui_record_at(hui_find_record(hui_log.seq - 1U));
+    assert(!hui_log_active() && step == HUI_IDLE && hui_ku_stage() == HUI_IDLE);
+    assert(record[8] == LOG_END && record[9] == 108);
+    assert(wire_u32(record + 14) == prior && wire_u32(record + 22) == outcome);
     stopped();
-    move();
-    assert(motor_drive_enabled);
+    return record + 10;
+}
 
-    tick += 20;
-    imu.tick = tick - IMU_TIMEOUT_MS - 1;
+static void shared_terminal_timer(void)
+{
+    const float yaw = zone_y < fixture_goal_y ? RETURN_PI : 0.0f;
+    const float offset = 7.06f * DEG_RAD;
+    uint32_t accepted;
+    terminal_setup(zone_x, fixture_goal_y, yaw + offset);
     move();
-    assert(hui_ku_stage() == HUI_PROTECT && run.reason == REASON_IMU);
-    stopped();
+    move();
+    assert(step == HUI_ALIGN);
+    tick += 80;
+    sample_pose(zone_x, fixture_goal_y, yaw + offset);
+    zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, yaw + offset, return_zone->kind);
+    move();
+    assert(step == HUI_ALIGN && run.fixes == 1 && motor_drive_enabled);
+    accepted = tick;
 
-    tick = captured + HUI_LOSS_MS - 1;
+    tick = accepted + 700U;
     sample_pose(zone_x, fixture_goal_y, yaw);
     move();
-    assert(hui_ku_stage() == HUI_CONFIRM && motor_drive_enabled);
-    terminal_assert_no_translation();
+    assert(step == HUI_CONFIRM);
+    stopped();
+
+    tick = accepted + 799U;
+    sample_pose(zone_x, fixture_goal_y, yaw + offset);
+    move();
+    assert(step == HUI_ALIGN && motor_drive_enabled);
     ++tick;
-    sample_pose(zone_x, fixture_goal_y, yaw);
+    sample_pose(zone_x, fixture_goal_y, yaw + offset);
     move();
-    assert(hui_ku_stage() == HUI_REACQUIRE && run.reason == REASON_LOSS_TIME && run.action == ACTION_STOP);
-    stopped();
+    assert(step == HUI_REACQUIRE && body_motion.target_turn == 90.0f);
+    key_press(key4_Pin);
+    end_state(HUI_REACQUIRE, OUTCOME_INTERRUPTED);
+    puts("PASS KEY2 83 -> 84 -> 83 -> 85: terminal deadline survives stage changes");
+}
 
-    tick += 20;
+static void terminal_position_jitter(int recover_with_vision)
+{
+    const float yaw = zone_y < fixture_goal_y ? RETURN_PI : 0.0f;
+    const float actual_x = zone_x + 8.0f;
+    uint32_t entered;
+
+    terminal_setup(zone_x + 1.9f, fixture_goal_y, yaw);
+    move();
+    assert(step == HUI_SEEK);
+    move();
+    assert(step == HUI_ALIGN && run.fixes == 0);
+    entered = tick;
+
+    for (unsigned elapsed = 20; elapsed < 800; elapsed += 20) {
+        const float offset = (elapsed / 20U) % 2U ? 2.1f : 1.9f;
+        tick = entered + elapsed;
+        sample_pose(zone_x + offset, fixture_goal_y, yaw);
+        move();
+        assert(step == HUI_ALIGN && run.fixes == 0);
+        terminal_assert_no_translation();
+    }
+    tick = entered + 799U;
+    sample_pose(zone_x + 2.1f, fixture_goal_y, yaw);
+    move();
+    assert(step == HUI_ALIGN && run.terminal_lost_ms == 799U);
+    terminal_assert_no_translation();
+
+    ++tick;
+    if (recover_with_vision) {
+        sample_pose(zone_x + 1.9f, fixture_goal_y, yaw);
+        zone_observation(++zone_frame_id, tick, actual_x, fixture_goal_y, yaw, return_zone->kind);
+        move();
+        assert(step == HUI_VISUAL && run.fixes == 1 && motor_drive_enabled);
+        assert(!run.terminal_active && run.terminal_lost_ms == 0);
+        same_coordinate(field_map.robot.x, actual_x);
+        assert(body_motion.target_right * cosf(yaw) + body_motion.target_forward * sinf(yaw) < -1.0f);
+        key_press(key4_Pin);
+        end_state(HUI_VISUAL, OUTCOME_INTERRUPTED);
+        printf("PASS KEY2 terminal jitter: new visual fix at %lu ms wins over scan, corrects X and commands translation toward G (82)\n",
+               (unsigned long)(tick - entered));
+    } else {
+        sample_pose(zone_x + 2.1f, fixture_goal_y, yaw);
+        move();
+        assert(step == HUI_REACQUIRE && run.fixes == 0 && run.terminal_lost_ms == 800U);
+        assert(motor_drive_enabled && body_motion.target_turn == 90.0f);
+        terminal_assert_no_translation();
+        key_press(key4_Pin);
+        end_state(HUI_REACQUIRE, OUTCOME_INTERRUPTED);
+        printf("PASS KEY2 terminal jitter: 1.9/2.1 cm, zero translation, still 83 at 799 ms, entered 85 at %lu ms\n",
+               (unsigned long)(tick - entered));
+    }
+}
+
+static void start_visionless_terminal(float yaw)
+{
+    uint32_t entered;
+    terminal_setup(zone_x, fixture_goal_y, yaw);
+    move();
+    assert(step == HUI_SEEK);
+    move();
+    assert(step == HUI_ALIGN && hui_ku_stage() == HUI_ALIGN);
+    assert(run.fixes == 0);
+    stopped();
+    entered = tick;
+
+    tick = entered + 600U;
     sample_pose(zone_x, fixture_goal_y, yaw);
     zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, yaw, return_zone->kind);
+    vision.upper.objects[0].position_present = 0;
     move();
-    assert(hui_ku_stage() == HUI_CONFIRM && motor_drive_enabled);
-    key_press(key4_Pin);
-    assert(hui_ku_stage() == HUI_STOPPED && !hui_log_active());
+    assert(step == HUI_ALIGN && run.fixes == 0);
     stopped();
-    puts("PASS KEY2 terminal protections: 799 ms continues / 800 ms stops to observe, fresh fix restarts, hazard/IMU/KEY4 stop");
+
+    /* Bytes under an ID already considered must not refresh the timer. */
+    tick = entered + 799U;
+    sample_pose(zone_x, fixture_goal_y, yaw);
+    vision.upper.objects[0].position_present = 1;
+    move();
+    assert(step == HUI_ALIGN && run.fixes == 0);
+    stopped();
+
+    ++tick;
+    sample_pose(zone_x, fixture_goal_y, yaw);
+    zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, yaw, VISION_NONE);
+    move();
+    assert(step == HUI_REACQUIRE && hui_ku_stage() == HUI_REACQUIRE &&
+           run.fixes == 0);
+    assert(motor_drive_enabled && body_motion.target_turn == 90.0f);
+    terminal_assert_no_translation();
+}
+
+static void scan_pose(float yaw_deg)
+{
+    float wrapped = fmodf(yaw_deg, 360.0f);
+    imu_sample(wrapped < 0.0f ? wrapped + 360.0f : wrapped);
+    angle_body = angle_imu;
+    encoder1.last_tick = encoder2.last_tick = encoder3.last_tick = encoder4.last_tick = tick;
+    field_map_record(tick, x_body, y_body, angle_body);
+}
+
+static void scan_sample(float yaw_deg)
+{
+    tick += 40;
+    scan_pose(yaw_deg);
+    move();
+    motor_process();
+}
+
+static void scan_recovery(HuiKuStage expected)
+{
+    const float aligned = zone_y < fixture_goal_y ? 180.0f : 0.0f;
+    const float begin = aligned + (expected == HUI_ALIGN ? 12.0f : 0.0f);
+    const float actual_x = expected == HUI_VISUAL ? zone_x + 62.0f : zone_x;
+    const float visible_deg = expected == HUI_CONFIRM ? aligned + 360.2f : begin + 3.0f;
+    start_visionless_terminal(begin * DEG_RAD);
+    if (expected == HUI_CONFIRM) {
+        for (unsigned i = 1; i <= 11U; ++i) {
+            scan_sample(aligned + 30.0f * i);
+            assert(step == HUI_REACQUIRE);
+        }
+        scan_sample(aligned + 359.0f);
+        assert(step == HUI_REACQUIRE);
+    } else {
+        scan_sample(begin + 1.0f);
+        assert(step == HUI_REACQUIRE);
+        ++tick;
+        scan_pose(begin + 2.0f);
+        zone_observation(++zone_frame_id, tick, actual_x, fixture_goal_y, angle_body, return_zone->kind);
+        vision.upper.objects[0].position_present = 0;
+        move();
+        assert(step == HUI_REACQUIRE && run.fixes == 0 && body_motion.target_turn == 90.0f);
+    }
+
+    tick += 20;
+    scan_pose(visible_deg);
+    zone_observation(++zone_frame_id, tick, actual_x, fixture_goal_y, angle_body, return_zone->kind);
+    move();
+    assert(step == expected && hui_ku_stage() == expected && run.fixes == 1);
+    if (expected == HUI_VISUAL) {
+        same_coordinate(field_map.robot.x, actual_x);
+        assert(motor_drive_enabled &&
+               hypotf(body_motion.target_forward, body_motion.target_right) > 1.0f);
+    } else {
+        terminal_assert_no_translation();
+        if (expected == HUI_ALIGN) assert(motor_drive_enabled && body_motion.target_turn < 0.0f);
+        else stopped();
+    }
+    key_press(key4_Pin);
+    end_state(expected, OUTCOME_INTERRUPTED);
+}
+
+static void scan_failure(void)
+{
+    WireFrame live, event;
+    unsigned offset = 0;
+    unsigned int found = 0;
+    const uint8_t *last;
+    start_visionless_terminal(350.0f * DEG_RAD);
+    /* A scan command held for over four seconds is not evidence of turning. */
+    for (unsigned i = 0; i < 104U; ++i) {
+        scan_sample(350.0f);
+        assert(step == HUI_REACQUIRE);
+    }
+    scan_sample(345.0f);
+    scan_sample(350.0f);
+    assert(step == HUI_REACQUIRE);
+    for (unsigned i = 1; i <= 11U; ++i) {
+        scan_sample(350.0f + 30.0f * i);
+        assert(step == HUI_REACQUIRE);
+    }
+    scan_sample(709.0f);
+    assert(step == HUI_REACQUIRE); /* 359°, even with 5° of backward jitter earlier. */
+    scan_sample(710.2f);
+    assert(step == HUI_FAILED && hui_ku_stage() == HUI_FAILED && run.reason == REASON_SCAN_FULL);
+    stopped();
+
+    reset_wire();
+    capture_live(&live, false);
+    assert(live.payload[0] == HUI_FAILED && (live.payload[1] & 0x80U));
+    faraway_task_observe();
+    for (unsigned i = 0; i < 10U; ++i) {
+        tick += 5;
+        faraway_report();
+        drain();
+    }
+    while (wire_next(wire, wire_size, &offset, &event)) {
+        if (event.type == WIRE_EVENT && event.payload[0] == HUI_FAILED)
+            found |= event.payload[1] & 0x80U;
+    }
+    assert(found);
+    tick += 20;
+    scan_pose(710.2f);
+    zone_observation(++zone_frame_id, tick, zone_x, fixture_goal_y, angle_body, return_zone->kind);
+    move();
+    assert(step == HUI_FAILED && run.fixes == 0);
+    stopped();
+    key_press(key4_Pin);
+    last = end_state(HUI_FAILED, OUTCOME_FAILED);
+    assert(wire_f32(last + 104) >= 359.9f);
+    puts("PASS KEY2 85 -> 90: actual IMU turn, wrapped input, reverse jitter, failure held through KEY4, LIVE/EVENT owner and END task");
+}
+
+static void terminal_yaw_protection(void)
+{
+    const float yaw = zone_y < fixture_goal_y ? RETURN_PI : 0.0f;
+
+    start_visionless_terminal(yaw);
+    tick += IMU_TIMEOUT_MS + 1U;
+    move();
+    assert(step == HUI_PROTECT && hui_ku_stage() == HUI_PROTECT && run.reason == REASON_IMU);
+    stopped();
+    key_press(key4_Pin);
+    end_state(HUI_PROTECT, OUTCOME_FAILED);
+
+    start_visionless_terminal(yaw);
+    hui_ku_update(1);
+    assert(step == HUI_PROTECT && hui_ku_stage() == HUI_PROTECT && run.reason == REASON_HAZARD);
+    stopped();
+    key_press(key4_Pin);
+    end_state(HUI_PROTECT, OUTCOME_FAILED);
+
+    start_visionless_terminal(yaw);
+    key_press(key4_Pin);
+    end_state(HUI_REACQUIRE, OUTCOME_INTERRUPTED);
+    puts("PASS KEY2 85: 799/800ms without a FIX, missing XY/duplicate/empty frames preserve timer; IMU/hazard -> 87, KEY4 preserves stopped task");
 }
 
 static void simulated_drive(void)
@@ -790,11 +1185,25 @@ int main(int argc, char **argv)
     }
     estimated_zone_age_boundary();
     large_zone_fix_field_boundary();
+    near_approach_speed();
+    wheel_centre_stop_distance();
+    vision_at_start(0);
+    vision_at_start(1);
+    visionless_approach();
     terminal_yaw_confirmation();
+    shared_terminal_timer();
+    terminal_position_jitter(0);
+    terminal_position_jitter(1);
+    scan_recovery(HUI_VISUAL);
+    scan_recovery(HUI_ALIGN);
+    scan_recovery(HUI_CONFIRM);
+    puts("PASS KEY2 scan recovery: box without XY keeps scanning, fresh fixes yield 82/83/84, and camera wins at 360 degrees");
+    scan_failure();
     terminal_yaw_protection();
     if (argc > 1) {
         assert(argc == 2 && blue);
-        terminal_log_replay(argv[1]);
+        terminal_log_replay(argv[1], 0);
+        terminal_log_replay(argv[1], 1);
     }
     return 0;
 }
