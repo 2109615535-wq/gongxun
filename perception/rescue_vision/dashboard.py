@@ -481,6 +481,11 @@ class ControllerLink:
 
 
 def make_server(state, host, port, dataset_recorder=None, *, serial_recorder=None):
+    # Full repo and the Orange Pi's standalone perception directory.
+    uart5_page = ROOT / "tools" / "vision_xy.html"
+    if not uart5_page.is_file():
+        uart5_page = ROOT.parent / "tools" / "vision_xy.html"
+
     def upper_recording_frame():
         if state.config["cameras"]["upper"].get("kind", "camera") == "camera":
             return state.raw_image("upper")
@@ -523,7 +528,7 @@ def make_server(state, host, port, dataset_recorder=None, *, serial_recorder=Non
                     self.send_serial_recording(path.removeprefix("/api/serial-recording/"))
                 elif path == "/tools/vision_xy.html":
                     try:
-                        data = (ROOT.parent / "tools" / "vision_xy.html").read_bytes()
+                        data = uart5_page.read_bytes()
                     except FileNotFoundError:
                         self.respond(404, b"UART5 tool not found", "text/plain")
                     else:
