@@ -65,7 +65,6 @@ const mm = (value) =>
   Number.isFinite(value) ? `${value.toFixed(1)} mm` : "—";
 let paused = false;
 let lastState = null;
-let pollRunning = false;
 let failures = 0;
 let taskFormDirty = false;
 let taskSubmitting = false;
@@ -398,8 +397,6 @@ function render(state) {
     ? `${verification.roi_count} 个 · ${verification.danger_flag ? "禁止继续" : "核验通过"}`
     : "结果无效 · 禁止继续";
   byId("verification-result").title = verification?.danger_reason || "等待观测";
-  byId("dock-result").textContent = "姿态待验证 · 禁止入仓";
-  byId("delivery-result").textContent = "等待有效投放确认";
   byId("last-update").textContent =
     `最近更新 ${new Date().toLocaleTimeString("zh-CN")}`;
 }
@@ -427,13 +424,9 @@ function disconnected() {
   byId("controller-status").textContent = "连接中断";
   byId("task-ack").textContent = "连接中断";
   byId("verification-result").textContent = "结果无效 · 禁止继续";
-  byId("dock-result").textContent = "姿态待验证 · 禁止入仓";
-  byId("delivery-result").textContent = "等待有效投放确认";
 }
 
 async function poll() {
-  if (pollRunning) return;
-  pollRunning = true;
   const recordingRevision = serialRecordingRevision;
   try {
     const response = await fetch("/api/status", {
@@ -453,7 +446,6 @@ async function poll() {
     failures += 1;
     disconnected();
   } finally {
-    pollRunning = false;
     setTimeout(poll, failures ? 1000 : 250);
   }
 }

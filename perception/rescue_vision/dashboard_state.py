@@ -189,11 +189,9 @@ class DashboardState:
                 current = (camera.get("task_key") == key and captured is not None and
                            captured >= task.get("activated_monotonic", -math.inf))
                 camera["task_current"] = current
-                if not current:
-                    camera.update(selected=None, motion_valid=False,
-                                  gripper={"status": "WAITING_TASK_FRAME", "match": False, "count": 0})
                 if role == "lower" and camera.get("gripper_revision", 0) != self.gripper_revision:
                     camera["task_current"] = False
+                if not camera["task_current"]:
                     camera.update(selected=None, motion_valid=False,
                                   gripper={"status": "WAITING_TASK_FRAME", "match": False, "count": 0})
             controller = deepcopy(self.controller)

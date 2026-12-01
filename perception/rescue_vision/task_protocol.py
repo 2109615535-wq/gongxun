@@ -140,7 +140,8 @@ def results_from_snapshot(snapshot):
         fault = "calibration_unverified"
     ready = fault == "none"
     mechanism_unknown = task.get("mechanism_state") in (None, "unknown", "fault", "opening", "closing")
-    blocked = not ready or mechanism_unknown or any(c.get("hazard_blocked") for c in cameras.values())
+    hazard = any(c.get("hazard_blocked") for c in cameras.values())
+    blocked = not ready or mechanism_unknown or hazard
     messages = [dict(common, msg_type="status", ack_seq=controller.get("seq"),
                      accepted_state_id=controller.get("state_id"), accepted_phase=controller.get("phase"),
                      vision_ready=int(ready), fault_code=fault, danger_flag=int(blocked))]
@@ -163,13 +164,13 @@ def results_from_snapshot(snapshot):
                              danger_flag=int(blocked or status not in ("ok", "empty"))))
     lower = cameras["lower"]
     grip = lower.get("gripper", {})
-    valid = bool(ready and not any(c.get("hazard_blocked") for c in cameras.values()) and
+    valid = bool(ready and not hazard and
                  task.get("phase") in VERIFY_PHASES and grip.get("result_valid") and
                  task.get("mechanism_state") not in ("unknown", "fault", "opening", "closing"))
     reason = (fault if not ready else "wrong_phase" if task.get("phase") not in VERIFY_PHASES else
               "mechanism_unknown" if task.get("mechanism_state") in ("unknown", "fault", "opening", "closing") else
               grip.get("danger_reason", "verification_unavailable"))
-    if ready and any(c.get("hazard_blocked") for c in cameras.values()) and reason == "none":
+    if ready and hazard and reason == "none":
         reason = "hazard_or_unknown_object"
     danger = int(not valid or grip.get("danger_flag", 1))
     messages.append(dict(common, msg_type="verification", source="lower",
@@ -198,7 +199,7 @@ def results_from_snapshot(snapshot):
     if inside and phase == "delivery_check":
         if task.get("mechanism_state") != "open":
             delivery_reason = "gripper_not_open"
-        elif fault not in ("none", "calibration_unverified") or any(c.get("hazard_blocked") for c in cameras.values()):
+        elif fault not in ("none", "calibration_unverified") or hazard:
             delivery_reason = "delivery_observation_blocked"
         elif not (0 <= lower["age_ms"] < 150 and grip.get("result_valid") and
                   grip.get("status") == "EMPTY" and grip.get("roi_count") == 0):

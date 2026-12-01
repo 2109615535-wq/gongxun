@@ -294,8 +294,9 @@ class CameraPerception:
         result.update(zone_layout_forward=forward_layout, zone_layout=zone_layout)
         roi = self.cfg["gripper"]["roi_raw_xyxy"] if self.role == "lower" else None
         for d, name in resolved:
-            inside_grip = bool(roi and roi_coverage(d.box, roi) >= self.cfg["grip_coverage"])
-            intersects = bool(roi and roi_coverage(d.box, roi) > 0)
+            coverage = roi_coverage(d.box, roi) if roi else 0
+            inside_grip = bool(roi and coverage >= self.cfg["grip_coverage"])
+            intersects = coverage > 0
             clipped = touches_border(d.box, self.calibration.size)
             occluded = clipped or any(
                 other is not d and other.name in TARGET_TYPES and box_iou(d.box, other.box) > .12
@@ -304,7 +305,7 @@ class CameraPerception:
                    "position_mm": None, "position_quality": "unavailable", "angle": None,
                    "inside_gripper_roi": inside_grip, "in_safety_zone": False, "position_valid": False,
                    "intersects_gripper_roi": intersects, "occluded": occluded,
-                   "roi_clipped": bool(intersects and roi_coverage(d.box, roi) < 1 - 1e-6),
+                   "roi_clipped": intersects and coverage < 1 - 1e-6,
                    "center_offset_normalized": ((d.box[0] + d.box[2]) / width - 1)}
             if d.name in ZONES:
                 row.update(model_name=d.name, model_confidence=d.confidence)
@@ -315,12 +316,9 @@ class CameraPerception:
                 if not clipped:
                     row["zone_center_px"] = contact
             # An object held above the ground must never be projected through ground H.
-            elif d.name in TARGET_TYPES and not inside_grip and not clipped:
-                overlapping = any(other is not d and other.name in TARGET_TYPES and
-                                  box_iou(d.box, other.box) > .12 for other in detections)
-                if not overlapping:
-                    contact = (green_contact(image, d.box, LOWER, UPPER) if d.name == "normal_material"
-                               else ((d.box[0] + d.box[2]) / 2, d.box[3] - 1))
+            elif d.name in TARGET_TYPES and not inside_grip and not occluded:
+                contact = (green_contact(image, d.box, LOWER, UPPER) if d.name == "normal_material"
+                           else ((d.box[0] + d.box[2]) / 2, d.box[3] - 1))
             if contact is not None:
                 pixel = cv2.undistortPoints(np.array([[contact]], np.float64), self.calibration.matrix,
                                            self.calibration.distortion, P=self.calibration.matrix)[0, 0]
