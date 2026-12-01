@@ -38,182 +38,197 @@
       <div id="connection-alert" class="alert" hidden role="alert">
         服务连接中断，画面与观测已停止更新。
       </div>
-      <section class="metrics" aria-label="视觉概况">
-        <article class="metric">
-          <span>距离来源</span><strong id="distance-source">等待观测</strong
-          ><small>上视优先 · 下视辅助</small>
-        </article>
-        <article class="metric">
-          <span>视觉任务</span><strong id="task-name">等待接入</strong
-          ><small id="task-source">尚未收到状态机任务</small>
-        </article>
-        <article class="metric">
-          <span>视觉夹取</span><strong id="grip-state">夹取待确认</strong
-          ><small id="grip-detail">等待下视观测</small>
-        </article>
-        <article class="metric">
-          <span>控制有效性</span><strong id="motion-state">观测待验收</strong
-          ><small id="hazard-state">等待双路新鲜观测</small>
-        </article>
-      </section>
-      <section class="panel serial-recording-panel" aria-labelledby="serial-recording-title">
-        <div>
-          <h2 id="serial-recording-title">主控串口报文</h2>
-          <p id="serial-recording-status" title="按视觉端串口完整写入计数，主控接收情况以遥测为准">等待串口状态</p>
+      <div class="workbench">
+        <div class="vision-workspace">
+          <div class="vision-heading">
+            <h2>双视画面</h2>
+            <span id="vision-connection" class="badge" role="status">暂无连接</span>
+          </div>
+          <section class="camera-grid" aria-label="双摄像头实时画面">
+            <article class="camera-card" data-role="upper">
+              <div class="camera-heading">
+                <div>
+                  <h2>上视视角 <span>主要定位</span></h2>
+                </div>
+                <span class="badge" id="upper-status">未开启</span>
+              </div>
+              <div class="viewport">
+                <img id="upper-image" alt="上视摄像头实时画面" hidden />
+                <div class="empty" id="upper-empty">
+                  <span class="viewfinder">⌖</span><strong>等待上视摄像头</strong>
+                  <p>连接后展示实时画面与目标识别框</p>
+                </div>
+                <div class="video-label"><span class="dot"></span>UPPER CAMERA</div>
+                <span class="frame-label" id="upper-mode">LIVE INPUT</span>
+              </div>
+              <div class="camera-data">
+                <div><small>横向 X</small><b id="upper-x">—</b></div>
+                <div><small>前向 Y</small><b id="upper-y">—</b></div>
+                <div><small>观测年龄</small><b id="upper-age">—</b></div>
+                <a
+                  class="snapshot"
+                  href="/snapshot/upper.jpg"
+                  target="_blank"
+                  rel="noopener"
+                  aria-label="打开上视当前帧"
+                  >保存帧 ↗</a
+                >
+              </div>
+              <div class="camera-note">
+                <span id="upper-quality">等待加载标定</span
+                ><span id="upper-inference">推理 —</span>
+              </div>
+              <div class="detections" id="upper-detections">暂无识别结果</div>
+              <p class="camera-error" id="upper-error" hidden></p>
+              <div class="roi-toolbar">
+                <button id="dataset-recording" type="button" disabled>录制数据集</button>
+                <span id="dataset-feedback" role="status">等待上视摄像头</span>
+              </div>
+            </article>
+            <article class="camera-card" data-role="lower">
+              <div class="camera-heading">
+                <div>
+                  <h2>下视视角 <span>夹爪核验</span></h2>
+                  <span class="badge" id="lower-grip-status">夹取待确认</span>
+                </div>
+                <span class="badge" id="lower-status">未开启</span>
+              </div>
+              <div class="viewport">
+                <img id="lower-image" alt="下视摄像头实时画面" hidden />
+                <div class="empty" id="lower-empty">
+                  <span class="viewfinder">⌖</span><strong>等待下视摄像头</strong>
+                  <p>核验夹爪区域内的物体类别</p>
+                </div>
+                <div class="video-label"><span class="dot"></span>LOWER CAMERA</div>
+                <span class="frame-label" id="lower-mode">LIVE INPUT</span>
+              </div>
+              <div class="camera-data">
+                <div><small>横向 X</small><b id="lower-x">—</b></div>
+                <div><small>前向 Y</small><b id="lower-y">—</b></div>
+                <div><small>观测年龄</small><b id="lower-age">—</b></div>
+                <a
+                  class="snapshot"
+                  href="/snapshot/lower.jpg"
+                  target="_blank"
+                  rel="noopener"
+                  aria-label="打开下视当前帧"
+                  >保存帧 ↗</a
+                >
+              </div>
+              <div class="camera-note">
+                <span id="lower-quality">等待加载标定</span
+                ><span id="lower-inference">推理 —</span>
+              </div>
+              <div class="detections" id="lower-detections">暂无识别结果</div>
+              <p class="camera-error" id="lower-error" hidden></p>
+              <div class="roi-toolbar">
+                <button id="edit-roi" type="button">设置夹爪 ROI</button>
+                <span id="roi-feedback">在下视实拍画面上框选物体核验区域</span>
+              </div>
+            </article>
+          </section>
         </div>
-        <div class="serial-recording-actions">
-          <button id="serial-recording" type="button" disabled>开始记录串口报文</button>
-          <button id="serial-recording-download" type="button" hidden>下载原始报文</button>
-        </div>
-        <p id="serial-recording-feedback" role="status" hidden></p>
-      </section>
-      <section class="camera-grid" aria-label="双摄像头实时画面">
-        <article class="camera-card" data-role="upper">
-          <div class="camera-heading">
-            <div>
-              <span class="camera-number">01</span>
-              <h2>上视视角 <span>主要定位</span></h2>
-            </div>
-            <span class="badge" id="upper-status">未开启</span>
-          </div>
-          <div class="viewport">
-            <img id="upper-image" alt="上视摄像头实时画面" hidden />
-            <div class="empty" id="upper-empty">
-              <span class="viewfinder">⌖</span><strong>等待上视摄像头</strong>
-              <p>连接后展示实时画面与目标识别框</p>
-            </div>
-            <div class="video-label"><span class="dot"></span>UPPER CAMERA</div>
-            <span class="frame-label" id="upper-mode">LIVE INPUT</span>
-          </div>
-          <div class="camera-data">
-            <div><small>横向 X</small><b id="upper-x">—</b></div>
-            <div><small>前向 Y</small><b id="upper-y">—</b></div>
-            <div><small>观测年龄</small><b id="upper-age">—</b></div>
-            <a
-              class="snapshot"
-              href="/snapshot/upper.jpg"
-              target="_blank"
-              rel="noopener"
-              aria-label="打开上视当前帧"
-              >保存帧 ↗</a
-            >
-          </div>
-          <div class="camera-note">
-            <span id="upper-quality">等待加载标定</span
-            ><span id="upper-inference">推理 —</span>
-          </div>
-          <div class="detections" id="upper-detections">暂无识别结果</div>
-          <p class="camera-error" id="upper-error" hidden></p>
-          <div class="roi-toolbar">
-            <button id="dataset-recording" type="button" disabled>录制数据集</button>
-            <span id="dataset-feedback" role="status">等待上视摄像头</span>
-          </div>
-        </article>
-        <article class="camera-card" data-role="lower">
-          <div class="camera-heading">
-            <div>
-              <span class="camera-number">02</span>
-              <h2>下视视角 <span>夹爪核验</span></h2>
-              <span class="badge" id="lower-grip-status">夹取待确认</span>
-            </div>
-            <span class="badge" id="lower-status">未开启</span>
-          </div>
-          <div class="viewport">
-            <img id="lower-image" alt="下视摄像头实时画面" hidden />
-            <div class="empty" id="lower-empty">
-              <span class="viewfinder">⌖</span><strong>等待下视摄像头</strong>
-              <p>核验夹爪区域内的物体类别</p>
-            </div>
-            <div class="video-label"><span class="dot"></span>LOWER CAMERA</div>
-            <span class="frame-label" id="lower-mode">LIVE INPUT</span>
-          </div>
-          <div class="camera-data">
-            <div><small>横向 X</small><b id="lower-x">—</b></div>
-            <div><small>前向 Y</small><b id="lower-y">—</b></div>
-            <div><small>观测年龄</small><b id="lower-age">—</b></div>
-            <a
-              class="snapshot"
-              href="/snapshot/lower.jpg"
-              target="_blank"
-              rel="noopener"
-              aria-label="打开下视当前帧"
-              >保存帧 ↗</a
-            >
-          </div>
-          <div class="camera-note">
-            <span id="lower-quality">等待加载标定</span
-            ><span id="lower-inference">推理 —</span>
-          </div>
-          <div class="detections" id="lower-detections">暂无识别结果</div>
-          <p class="camera-error" id="lower-error" hidden></p>
-          <div class="roi-toolbar">
-            <button id="edit-roi" type="button">设置夹爪 ROI</button>
-            <span id="roi-feedback">在下视实拍画面上框选物体核验区域</span>
-          </div>
-        </article>
-      </section>
-      <section class="bottom-grid">
-        <article class="panel">
+        <aside class="panel uart5-panel" aria-labelledby="uart5-title">
           <div class="panel-title">
-            <h2>任务与状态机</h2>
-            <span class="small-tag" id="controller-status">未接入</span>
+            <h2 id="uart5-title">主控串口</h2>
+            <span class="small-tag">UART5 · 115200 / 8N1</span>
           </div>
-          <div class="controller-state">
-            <span class="state-icon">◇</span>
+          <iframe title="主控串口收发" allow="serial 'self'" src="/tools/vision_xy.html?workbench=1"></iframe>
+        </aside>
+        <div class="vision-diagnostics">
+          <section class="metrics" aria-label="视觉概况">
+            <article class="metric">
+              <span>距离来源</span><strong id="distance-source">等待观测</strong
+              ><small>上视优先 · 下视辅助</small>
+            </article>
+            <article class="metric">
+              <span>视觉任务</span><strong id="task-name">等待接入</strong
+              ><small id="task-source">尚未收到状态机任务</small>
+            </article>
+            <article class="metric">
+              <span>视觉夹取</span><strong id="grip-state">夹取待确认</strong
+              ><small id="grip-detail">等待下视观测</small>
+            </article>
+            <article class="metric">
+              <span>控制有效性</span><strong id="motion-state">观测待验收</strong
+              ><small id="hazard-state">等待双路新鲜观测</small>
+            </article>
+          </section>
+          <section class="panel serial-recording-panel" aria-labelledby="serial-recording-title">
             <div>
-              <strong id="controller-state">等待主控状态</strong>
-              <p id="controller-detail">
-                接入状态回传后，这里显示主控实际状态。
+              <h2 id="serial-recording-title">视觉上报记录 · USART6</h2>
+              <p id="serial-recording-status" title="按视觉端串口完整写入计数，主控接收情况以遥测为准">等待串口状态</p>
+            </div>
+            <div class="serial-recording-actions">
+              <button id="serial-recording" type="button" disabled>开始记录串口报文</button>
+              <button id="serial-recording-download" type="button" hidden>下载原始报文</button>
+            </div>
+            <p id="serial-recording-feedback" role="status" hidden></p>
+          </section>
+          <section class="bottom-grid">
+            <article class="panel">
+              <div class="panel-title">
+                <h2>任务与状态机</h2>
+                <span class="small-tag" id="controller-status">未接入</span>
+              </div>
+              <div class="controller-state">
+                <span class="state-icon">◇</span>
+                <div>
+                  <strong id="controller-state">等待主控状态</strong>
+                  <p id="controller-detail">
+                    接入状态回传后，这里显示主控实际状态。
+                  </p>
+                </div>
+              </div>
+              <div class="debug-task">
+                <label for="debug-target">联调目标</label
+                ><select id="debug-target">
+                  <option value="">等待任务</option>
+                  <option value="normal_material">普通物资</option>
+                  <option value="core_material">核心物资</option>
+                  <option value="casualty">伤员</option>
+                  <option value="red_material_zone">红方物资区</option>
+                  <option value="red_casualty_zone">红方伤员区</option>
+                  <option value="blue_material_zone">蓝方物资区</option>
+                  <option value="blue_casualty_zone">蓝方伤员区</option>
+                </select>
+                <label for="debug-state">任务状态</label>
+                <input
+                  id="debug-state"
+                  type="text"
+                  maxlength="64"
+                  value="IDLE"
+                  placeholder="填写主控约定状态，如 VERIFY"
+                />
+                <button id="apply-task" type="button">应用任务状态</button>
+                <span id="debug-feedback"
+                  >网页设置用于视觉联调，主控接入后显示其实际任务</span
+                >
+              </div>
+            </article>
+            <article class="panel">
+              <div class="panel-title">
+                <h2>接入检查</h2>
+                <span class="small-tag">本机运行</span>
+              </div>
+              <ul class="checklist">
+                <li><span>YOLO 模型</span><b id="model-state">等待加载</b></li>
+                <li><span>夹爪像素区域</span><b id="roi-state">待配置</b></li>
+                <li><span>视觉与主控通信</span><b id="serial-state">未接入</b></li>
+                <li><span>已接受消息</span><b id="task-ack">等待任务</b></li>
+                <li><span>转运区域核验</span><b id="verification-result">结果无效 · 禁止继续</b></li>
+                <li><span>近仓姿态</span><b id="dock-result">姿态待验证 · 禁止入仓</b></li>
+                <li><span>投放结果</span><b id="delivery-result">等待有效投放确认</b></li>
+                <li><span>坐标约定</span><b>X 向右 · Y 向前 · mm</b></li>
+              </ul>
+              <p class="hint">
+                局域网接入时，在电脑浏览器打开视觉服务设备的 IP
+                与端口。网页自动跟随两路视频和任务状态更新。
               </p>
-            </div>
-          </div>
-          <div class="debug-task">
-            <label for="debug-target">联调目标</label
-            ><select id="debug-target">
-              <option value="">等待任务</option>
-              <option value="normal_material">普通物资</option>
-              <option value="core_material">核心物资</option>
-              <option value="casualty">伤员</option>
-              <option value="red_material_zone">红方物资区</option>
-              <option value="red_casualty_zone">红方伤员区</option>
-              <option value="blue_material_zone">蓝方物资区</option>
-              <option value="blue_casualty_zone">蓝方伤员区</option>
-            </select>
-            <label for="debug-state">任务状态</label>
-            <input
-              id="debug-state"
-              type="text"
-              maxlength="64"
-              value="IDLE"
-              placeholder="填写主控约定状态，如 VERIFY"
-            />
-            <button id="apply-task" type="button">应用任务状态</button>
-            <span id="debug-feedback"
-              >网页设置用于视觉联调，主控接入后显示其实际任务</span
-            >
-          </div>
-        </article>
-        <article class="panel">
-          <div class="panel-title">
-            <h2>接入检查</h2>
-            <span class="small-tag">本机运行</span>
-          </div>
-          <ul class="checklist">
-            <li><span>YOLO 模型</span><b id="model-state">等待加载</b></li>
-            <li><span>夹爪像素区域</span><b id="roi-state">待配置</b></li>
-            <li><span>主控通信</span><b id="serial-state">未接入</b></li>
-            <li><span>已接受消息</span><b id="task-ack">等待任务</b></li>
-            <li><span>转运区域核验</span><b id="verification-result">结果无效 · 禁止继续</b></li>
-            <li><span>近仓姿态</span><b id="dock-result">姿态待验证 · 禁止入仓</b></li>
-            <li><span>投放结果</span><b id="delivery-result">等待有效投放确认</b></li>
-            <li><span>坐标约定</span><b>X 向右 · Y 向前 · mm</b></li>
-          </ul>
-          <p class="hint">
-            局域网接入时，在电脑浏览器打开视觉服务设备的 IP
-            与端口。网页自动跟随两路视频和任务状态更新。
-          </p>
-        </article>
-      </section>
+            </article>
+          </section>
+        </div>
+      </div>
       <footer>
         <span><span class="dot"></span> 双摄像头感知 / 视觉联调</span
         ><span id="last-update">等待首次更新</span>

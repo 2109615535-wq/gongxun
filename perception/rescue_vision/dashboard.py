@@ -521,6 +521,13 @@ def make_server(state, host, port, dataset_recorder=None, *, serial_recorder=Non
                     self.send_dataset_video(path.removeprefix("/api/dataset-recording/"))
                 elif serial_recorder is not None and path.startswith("/api/serial-recording/"):
                     self.send_serial_recording(path.removeprefix("/api/serial-recording/"))
+                elif path == "/tools/vision_xy.html":
+                    try:
+                        data = (ROOT.parent / "tools" / "vision_xy.html").read_bytes()
+                    except FileNotFoundError:
+                        self.respond(404, b"UART5 tool not found", "text/plain")
+                    else:
+                        self.respond(200, data, "text/html; charset=utf-8")
                 elif path in ("/", "/app.js", "/style.css"):
                     filename, content_type = {"/": ("index.html", "text/html; charset=utf-8"),
                                               "/app.js": ("app.js", "text/javascript; charset=utf-8"),

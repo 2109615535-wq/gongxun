@@ -653,3 +653,26 @@ footer .dot {
     line-height: 1.6;
   }
 }
+
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 365px);
+  gap: 18px;
+  align-items: start;
+}
+.vision-workspace, .vision-diagnostics { min-width: 0; }
+.vision-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.vision-heading h2 { margin: 0; font-size: 18px; }
+.uart5-panel { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: 12px; padding: 0; overflow: hidden; }
+.uart5-panel > .panel-title { padding: 14px; margin: 0; border-bottom: 1px solid var(--border); }
+.uart5-panel iframe { display: block; width: 100%; height: clamp(485px, 72vh, 700px); border: 0; }
+@media (max-width: 1040px) {
+  .workbench { grid-template-columns: minmax(0, 1fr); }
+  .uart5-panel { grid-column: auto; grid-row: auto; position: static; }
+}

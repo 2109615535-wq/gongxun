@@ -329,8 +329,19 @@ async function toggleSerialRecording() {
   if (completed) await downloadSerialRecording(completed);
 }
 
+function renderVisionConnection(cameras) {
+  const connected = ["upper", "lower"].filter((role) => cameras?.[role]?.stream_available);
+  const text = connected.length === 2 ? "双视已连接" : connected.length === 1
+    ? (connected[0] === "upper" ? "上视已连接 · 下视暂无连接" : "下视已连接 · 上视暂无连接")
+    : "暂无连接";
+  const badge = byId("vision-connection");
+  if (badge.textContent !== text) badge.textContent = text;
+  badge.classList.toggle("good", connected.length === 2);
+}
+
 function render(state) {
   lastState = state;
+  renderVisionConnection(state.cameras);
   renderDataset(state.dataset_recording);
   renderSerialRecording();
   for (const role of ["upper", "lower"])
@@ -402,6 +413,7 @@ function render(state) {
 }
 
 function disconnected() {
+  renderVisionConnection();
   renderDataset(lastState?.dataset_recording, false);
   renderSerialRecording(false);
   byId("connection-alert").hidden = false;
