@@ -43,7 +43,7 @@ void faraway_task_observe(void);
 uint8_t hui_log_begin(uint32_t tick);
 uint8_t hui_log_begin_first(uint32_t tick);
 enum { FIRST_LOG_START = 8, FIRST_LOG_CHANGE, FIRST_LOG_END, FIRST_LOG_PLAN,
-       FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14 };
+       FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14, FIRST_LOG_MOUTH_REVERSE };
 uint8_t hui_log_active(void);
 void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size);
 void hui_log_end(void);

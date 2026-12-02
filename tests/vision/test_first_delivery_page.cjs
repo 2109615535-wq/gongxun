@@ -52,9 +52,11 @@ assert.equal(end.released_count,1);
 assert(!rows.some(row=>row.type==='DELIVERY'));
 function expectGripWait(steps,trip,gripStage,returnStage){
   const closed=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===47);
+  const recheck=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===62);
   const returning=steps.find(r=>r.trip===trip&&r.from===gripStage&&r.stage===returnStage);
-  assert(closed&&returning&&closed.cargo===0&&returning.cargo>0);
-  assert.equal(returning.relative_ms-closed.relative_ms,300);
+  assert(closed&&recheck&&returning&&closed.cargo===0&&recheck.cargo===0&&returning.cargo>0);
+  assert.equal(recheck.relative_ms-closed.relative_ms,300);
+  assert(returning.relative_ms>recheck.relative_ms);
 }
 expectGripWait(rows,1,104,106);
 assert(rows.some(r=>r.type==='LOWER_DIAG'&&r.reason===10&&r.latest.blue_latched&&
@@ -85,6 +87,60 @@ function taggedRun(input,label){
   }
   assert(selected && sessions.summary(selected).complete);
   return V.key2Jsonl(sessions,selected);
+}
+{
+  const dump=taggedRun(fixtures,'MOUTH_REVERSE_30');
+  const steps=dump.trimEnd().split('\n').map(JSON.parse);
+  const segments=steps.filter(row=>row.type==='MOUTH_REVERSE');
+  assert.deepEqual(segments.map(row=>[row.segment,row.phase]),[
+    [1,'enter'],[1,'segment_start'],[1,'segment_stop'],[1,'recheck'],
+    [2,'segment_start'],[2,'segment_stop'],[2,'recheck']]);
+  assert(segments.every(row=>row.stage===111&&row.reason===64&&row.target_name==='橙块'));
+  assert.equal(segments[0].roi_count,1);
+  assert.deepEqual(segments[0].roi_kinds,['绿块']);
+  const stops=segments.filter(row=>row.phase==='segment_stop');
+  assert(stops.every(row=>Math.abs(row.distance_cm-15)<.01&&row.frame_id===null));
+  const checks=segments.filter(row=>row.phase==='recheck');
+  assert.deepEqual(checks.map(row=>row.mouth_result),['occupied','empty']);
+  assert.deepEqual(checks.map(row=>row.roi_kinds),[['绿块'],[]]);
+  assert(checks.every((row,i)=>row.tick>stops[i].tick&&Number.isInteger(row.frame_id)));
+  assert(checks[1].frame_id>checks[0].frame_id);
+  assert(steps.some(row=>row.from===111&&row.stage===203&&row.reason===68&&
+    row.target_kind===3&&row.tick>=checks[1].tick));
+  assert(!steps.some(row=>row.reason===48));
+  if(process.env.KEY3_MOUTH_REVERSE_JSONL)fs.writeFileSync(process.env.KEY3_MOUTH_REVERSE_JSONL,dump,'utf8');
+  console.log('PASS: KEY3 export records wrong green, both 15 cm legs and each post-stop frame');
+
+  const interrupted=taggedRun(fixtures,'MOUTH_REVERSE_KEY4').trimEnd().split('\n').map(JSON.parse);
+  const abort=interrupted.find(row=>row.type==='MOUTH_REVERSE'&&row.phase==='interrupted');
+  assert(abort&&abort.segment===1&&Math.abs(abort.distance_cm-5)<.01);
+  assert(interrupted.some(row=>row.type==='END'&&row.stage===111&&row.reason===22));
+  console.log('PASS: KEY4 records the partial wrong-mouth leg');
+}
+{
+  const steps=taggedRun(fixtures,'ROI_205').trimEnd().split('\n').map(JSON.parse);
+  assert(steps.some(r=>r.from===205&&r.stage===204&&r.reason===47));
+  expectGripWait(steps,2,204,206);
+  console.log('PASS: 205 orange in ROI exports a new closing and a fresh recheck before return');
+}
+{
+  const rows=taggedRun(fixtures,'PICKUP_SWEEP').trimEnd().split('\n').map(JSON.parse);
+  const turns=rows.filter(r=>r.stage===203&&r.reason>=59&&r.reason<=61);
+  assert.deepEqual(turns.map(r=>r.reason_name),[
+    '退后找原目标，左转 45°','退后找原目标，右转 90°','退后找原目标，左转 45°回正']);
+  assert(rows.some(r=>r.from===205&&r.stage===201));
+  console.log('PASS: pickup sweep exports each turn and fallback to weighted selection');
+}
+{
+  const rows=taggedRun(fixtures,'PICKUP_RETRY').trimEnd().split('\n').map(JSON.parse);
+  const reverse=rows.find(row=>row.from===103&&row.stage===111&&row.reason===54);
+  const retry=rows.find(row=>row.from===111&&row.stage===103&&row.reason===55);
+  assert.equal(reverse.stage_name,'后退 15 cm 恢复');
+  assert.match(reverse.reason_name,/未入爪，后退 15 cm/);
+  assert.match(retry.reason_name,/已后退 15 cm/);
+  assert(rows.some(row=>row.type==='PLAN'&&row.stage===111&&row.next_kind===2&&row.next.y===142));
+  assert(rows.some(row=>row.seq>retry.seq&&row.stage===103&&row.reason===2));
+  console.log('PASS: pickup recovery exports the retreat and reacquisition steps');
 }
 {
   const dump=taggedRun(fixtures,'LOWER_DIAG_TEST');
@@ -150,16 +206,13 @@ if(process.env.KEY3_V3_WIRE){
   assert.equal(old.at(-1).final_result,'两趟动作完成');
   console.log('PASS: version-3 KEY3 still decodes the original two trips');
 }
-const recoveryFixtures=fixtures.includes('WIRE RECOVER_FOUND ')?fixtures:
-  process.env.KEY3_V3_WIRE?fs.readFileSync(process.env.KEY3_V3_WIRE,'utf8'):'';
 for(const label of ['RECOVER_FOUND','RECOVER_EMPTY']){
-  if(!recoveryFixtures.includes('WIRE '+label+' '))continue;
-  const dump=taggedRun(recoveryFixtures,label);
+  const dump=taggedRun(fixtures,label);
   const steps=dump.trimEnd().split('\n').map(JSON.parse);
   const found=label==='RECOVER_FOUND',stage=found?106:206;
-  assert(steps.some(r=>r.stage===stage&&r.reason===41&&r.cargo));
-  assert(steps.some(r=>r.stage===stage&&r.reason===42&&r.cargo));
-  assert(steps.some(r=>r.stage===(found?106:201)&&r.reason===(found?43:44)&&
+  assert(steps.some(r=>r.from===stage&&r.stage===111&&r.reason===41&&r.cargo));
+  assert(steps.some(r=>r.stage===111&&r.reason===42&&r.cargo));
+  assert(steps.some(r=>r.from===111&&r.stage===(found?106:203)&&r.reason===(found?43:44)&&
     r.cargo===(found?1:0)));
   if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),dump,'utf8');
   console.log('PASS: KEY3 '+label+' logs reverse, new-frame recheck, and outcome');
@@ -226,7 +279,7 @@ async function browser(frames,targetStage){
       }
       function live(){
         tick+=100;
-        emit(1,[state,0,0,0,...u16(50),7,...u32(1650),...u32(680),...u32(18000),...u32(4),...u16(18000)]);
+        emit(1,[state,0,0,0,...u16(state===204?130:50),7,...u32(1650),...u32(680),...u32(18000),...u32(4),...u16(18000)]);
       }
       let resetFlags=0x06000000;
       function info(){
@@ -268,7 +321,8 @@ async function browser(frames,targetStage){
     const file=await download;
     const output=fs.readFileSync(await file.path(),'utf8');
     assert.match(file.suggestedFilename(),/^KEY3-权重循环-/);
-    assert.match(output,/已松爪，按 50 cm\/s 直退 35 cm/);
+    if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
+    else assert.match(output,/已松爪，按 50 cm\/s 直退 35 cm/);
     assert.match(await page.locator('#task-state').textContent(),new RegExp('任务号 '+targetStage));
     if(targetStage===108){
       assert.match(await page.locator('#task-reason').textContent(),/第 1 趟 · 已松爪 1 次.*KEY4/);
@@ -277,8 +331,13 @@ async function browser(frames,targetStage){
       assert.equal(await page.locator('#key3-plan-marker').count(),1);
       assert.equal(await page.locator('#key3-lower-diag').isVisible(),true);
       assert.match(await page.locator('#key3-lower-diag-text').textContent(),/蓝块夹爪区内/);
-    }else{
+    }else if(targetStage===210){
       assert.match(await page.locator('#task-reason').textContent(),/第 4 趟 · 已松爪 3 次.*搜索结束/);
+    }else if(targetStage===204){
+      assert.match(await page.locator('#held-object').textContent(),/已发夹紧指令，等待闭合/);
+      assert.match(await page.locator('#grip-angle').textContent(),/130°/);
+    }else{
+      assert.match(await page.locator('#task-state').textContent(),/后退 15 cm 恢复/);
     }
     await page.evaluate(()=>window.resetForTest());
     await page.getByText(/主控复位标志：软件复位.*0x10000000/).waitFor();
@@ -290,6 +349,8 @@ if(process.argv.includes('--browser')){
   (async()=>{
     await browser(rawFrames,108);
     await browser(fixtureFrames(fixtures,'SECOND'),210);
+    await browser(fixtureFrames(fixtures,'PICKUP_RETRY'),111);
+    await browser(fixtureFrames(fixtures,'SECOND'),204);
   })().catch(e=>{console.error(e);process.exitCode=1;});
 }
 

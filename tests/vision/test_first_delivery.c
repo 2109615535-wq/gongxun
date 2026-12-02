@@ -77,23 +77,41 @@ static void fd_fixture(void)
     assert(step==FD_INIT && mission.source==HUI_KEY_PHYSICAL && hui_log.schema==3);
     assert(Key_Press(KEY_3)==HUI_START_BUSY && Key_Press(KEY_1)==HUI_START_BUSY &&
            Key_Press(KEY_2)==HUI_START_BUSY && !task_goto_start(200,200,20));
+    assert(servo_angle==FD_EMPTY_CLAW_DEG);
     stopped();
 }
-static void fd_finish_grip_wait(void)
+static void fd_wait_for_grip_recheck(void)
 {
     assert(mission.stage==FD_LOAD && mission.grip_pending && !mission.loaded &&
-           !mission.dock_active && servo_angle==130);
+           !mission.dock_active && servo_angle==FD_LOADED_CLAW_DEG);
     stopped();
     tick=mission.grip_started+FD_GRIP_WAIT_MS-1U;
     imu_sample(fmodf(angle_imu/FD_RAD+360,360));
     encoder1.last_tick=encoder2.last_tick=encoder3.last_tick=encoder4.last_tick=tick;
     move();
     assert(mission.stage==FD_LOAD && mission.grip_pending && !mission.loaded &&
-           !mission.dock_active && servo_angle==130);
+           !mission.dock_active && servo_angle==FD_LOADED_CLAW_DEG);
     stopped();
     ++tick; move();
+    assert(mission.stage==FD_LOAD && mission.grip_pending && !mission.loaded &&
+           mission.reason==FD_GRIP_RECHECK && !mission.dock_active);
+    stopped();
+}
+
+static void fd_finish_grip_wait(void)
+{
+    fd_wait_for_grip_recheck();
+    fd_lower_green();
+    vision.lower.objects[0].kind=mission.target_kind;
+    move(); stopped();
+    assert(mission.stage==FD_LOAD && !task_info.inside_frames);
+
+    ++tick;
+    fd_lower_green();
+    vision.lower.objects[0].kind=mission.target_kind;
+    move();
     assert(mission.stage==FD_ALIGN && !mission.grip_pending && mission.loaded &&
-           mission.dock_active && servo_angle==130);
+           mission.dock_active && servo_angle==FD_LOADED_CLAW_DEG);
 }
 
 static void fd_regular_load(void)
@@ -109,21 +127,29 @@ static void fd_regular_load(void)
     fd_item(&vision.upper,1,VISION_GREEN,gx(),215,0);
     move(); assert(step==FD_CHASE);
     vision.lower.age_ms=300;
-    move(); assert(mission.chase_forward && body_motion.target_forward==50 && servo_angle==50);
+    move(); assert(mission.chase_forward && body_motion.target_forward==50 && servo_angle==FD_EMPTY_CLAW_DEG);
     ++tick;
     move(); stopped();
     assert(step==FD_CHASE && mission.reason==FD_LOWER_WAIT);
-    fd_lower_green();
+    fd_camera(&vision.lower,0);
     move(); assert(step==FD_CHASE && mission.chase_forward);
-    fd_test_pose(gx(),151.5f,0);
+    fd_test_pose(gx(),187,0);
+    fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
+    fd_item(&vision.upper,0,VISION_GREEN,gx(),215,0);
+    encoder1.speed=9000;
+    move();
+    assert(step==FD_CHASE && servo_angle==FD_EMPTY_CLAW_DEG &&
+           body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S);
+    encoder1.speed=0;
+    fd_test_pose(gx(),192,0);
     fd_camera(&vision.upper,1); fd_lower_green();
     fd_item(&vision.upper,0,VISION_GREEN,gx(),215,0);
-    move(); assert(step==FD_LOAD && !mission.loaded && servo_angle==50); stopped();
+    move(); assert(step==FD_LOAD && !mission.loaded && servo_angle==FD_EMPTY_CLAW_DEG); stopped();
     fd_camera(&vision.lower,0);
     move();
     assert(task_info.inside_frames>0 && task_info.outside_frames>0);
     fd_finish_grip_wait();
-    assert(step==FD_ALIGN && task_info.held_kind==VISION_GREEN && servo_angle==130);
+    assert(step==FD_ALIGN && task_info.held_kind==VISION_GREEN && servo_angle==FD_LOADED_CLAW_DEG);
     assert(mission.dock_active && !hui_ku_controls());
     assert(field_material_map.count==1 && field_material_map.first_current==1 &&
            field_material_map.points[0].kind==VISION_ORANGE);
@@ -150,7 +176,7 @@ static void fd_pickup_clears_green_memory(void)
     assert(field_material_map.count==4);
     fd_finish_grip_wait();
     picked_at=tick;
-    assert(step==FD_ALIGN && servo_angle==130);
+    assert(step==FD_ALIGN && servo_angle==FD_LOADED_CLAW_DEG);
     assert(field_material_map.count==2 && field_material_map.first_current==1 &&
            field_material_map.points[0].track_id==8 &&
            field_material_map.points[1].kind==VISION_ORANGE);
@@ -165,7 +191,9 @@ static void fd_pickup_clears_green_memory(void)
     assert(field_material_map.count==2 && field_material_map.points[0].track_id==8);
     key_press(key4_Pin);
     fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
-    key_press(key3_Pin); move(); move();
+    key_press(key3_Pin);
+    fd_test_pose(x,150,0); fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
+    move(); move();
     assert(step==FD_APPROACH && mission.selected.x==x+2);
     fd_camera(&vision.upper,1); fd_item(&vision.upper,0,VISION_GREEN,x,y,0);
     exposure.tick=picked_at+1U;
@@ -182,37 +210,52 @@ static void fd_two_at_pickup(void)
     vision.lower.objects[0].kind=vision.lower.objects[1].kind=VISION_GREEN;
     vision.lower.objects[0].in_roi=vision.lower.objects[1].in_roi=1;
     move();
-    assert(step==FD_LOAD && !mission.loaded && servo_angle==50 && !task_info.inside_frames);
+    assert(step==FD_LOAD && !mission.loaded && servo_angle==FD_EMPTY_CLAW_DEG && !task_info.inside_frames);
     fd_lower_green(); first_delivery_observe_lower();
     fd_camera(&vision.lower,2);
     vision.lower.objects[0].kind=vision.lower.objects[1].kind=VISION_GREEN;
     vision.lower.objects[0].in_roi=vision.lower.objects[1].in_roi=1;
     move();
     assert(step==FD_LOAD && mission.grip_pending && !mission.loaded &&
-           servo_angle==130 && task_info.inside_frames==1);
+           servo_angle==FD_LOADED_CLAW_DEG && task_info.inside_frames==1);
     fd_finish_grip_wait();
     puts("PASS: a frame with two objects cannot qualify; one single-object frame among three still permits gripping");
 }
 
-static void fd_grip_wait_stops_and_survives_empty(void)
+static void fd_grip_wait_requires_fresh_lower(void)
 {
     fd_fixture();
     mission.stage=step=FD_LOAD;
     fd_lower_green(); move();
-    assert(mission.grip_pending && servo_angle==130);
+    assert(mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
     vision.lower.available=0;
     fd_finish_grip_wait();
-    assert(!mission.lower_ready && mission.loaded);
+    assert(mission.lower_ready && mission.loaded);
 
     fd_fixture();
     mission.stage=step=FD_LOAD;
     fd_lower_green(); move();
-    assert(mission.grip_pending && servo_angle==130);
+    assert(mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
+    fd_wait_for_grip_recheck();
     key_press(key4_Pin);
     assert(step==0 && !mission.owns && servo_angle==50 && mission.outcome==FD_INTERRUPTED);
     tick+=FD_GRIP_WAIT_MS; move(); stopped();
     assert(!mission.dock_active);
-    puts("PASS: closed and stationary at 299 ms; return starts at 300 ms; KEY4 interrupts the closing wait");
+    puts("PASS: stays stopped at 300 ms until a newer lower frame confirms the grip; KEY4 interrupts");
+}
+
+static void fd_grip_recheck_empty(void)
+{
+    fd_fixture();
+    mission.stage=step=FD_LOAD;
+    fd_lower_green(); move();
+    fd_wait_for_grip_recheck();
+    fd_test_pose(gx(),150,0); fd_camera(&vision.lower,0); move(); stopped();
+    assert(step==FD_LOAD && task_info.outside_frames==1 && servo_angle==FD_LOADED_CLAW_DEG);
+    fd_test_pose(gx(),150,0); fd_camera(&vision.lower,0); move();
+    assert(step==111 && !mission.grip_pending && !mission.loaded &&
+           servo_angle==FD_EMPTY_CLAW_DEG && body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
+    puts("PASS: two fresh empty frames after closing release the claw and back up in 111");
 }
 
 static void fd_dock_camera(float y,float heading,uint8_t with_blue)
@@ -248,9 +291,11 @@ static void fd_return_goal_margin(void)
     float forward,right,turn=20,scale;
     fd_fixture();
     fd_test_pose(x,y,yaw);
-    assert(!fd_leg(fd_car(),mission.goal,1,field_map.robot.yaw,0,NULL));
     d=fd_body(mission.goal,fd_car(),field_map.robot.yaw);
     scale=50/hypotf(d.x,d.y); forward=d.y*scale; right=d.x*scale;
+    /* Beyond the goal's 5 cm corridor, but inside the extra 4 cm braking margin. */
+    fd_keep_blue(fd_at(mission.goal,field_map.robot.yaw,right*7/50,forward*7/50));
+    assert(!fd_leg(fd_car(),mission.goal,1,field_map.robot.yaw,0,NULL));
     assert(fd_filter_home(HUI_SEEK,&forward,&right,&turn) && mission.route==FD_DIRECT);
     fd_keep_blue(fd_at(fd_car(),field_map.robot.yaw,9,0));
     forward=0; right=40; turn=0;
@@ -266,14 +311,13 @@ static void fd_terminal_turn_at_bay_edge(void)
     float forward=0,right=0,turn=-55;
     fd_fixture();
     fd_test_pose(x,y,yaw);
-    assert(!fd_leg(fd_car(),fd_car(),1,field_map.robot.yaw,1,NULL));
     assert(fd_filter_home(HUI_ALIGN,&forward,&right,&turn) && turn==-55);
     turn=90;
-    assert(!fd_filter_home(HUI_REACQUIRE,&forward,&right,&turn));
+    assert(fd_filter_home(HUI_REACQUIRE,&forward,&right,&turn) && turn==90);
     fd_keep_blue(fd_car());
     turn=-55;
     assert(!fd_filter_home(HUI_ALIGN,&forward,&right,&turn) && mission.block_found);
-    puts("PASS: logged bay-edge pose can align in 83; a full scan and a direct blocker are still checked");
+    puts("PASS: bay-edge pose can align or scan; a direct blocker still stops alignment");
 }
 static void fd_dock_arrival(void)
 {
@@ -297,6 +341,20 @@ static void fd_dock_center_sample(float dx,float dy,float angle_offset)
     fd_item(&vision.upper,0,mission.zone_kind,gx(),zone_y,0);
 }
 
+static void fd_return_from_logged_bay_pose(void)
+{
+    const float dx=4.6326f*outward();
+    FdPoint velocity;
+    fd_regular_load();
+    fd_dock_center_sample(dx,-4.7831f,-13.16f*outward());
+    move();
+    assert(step==FD_ALIGN && hui_ku_stage()==HUI_VISUAL && mission.route==FD_DIRECT);
+    assert(!mission.waiting && Motor_DriveEnabled());
+    velocity=fd_at((FdPoint){0,0},field_map.robot.yaw,body_motion.target_right,body_motion.target_forward);
+    assert(velocity.y*outward()>0 && velocity.x*dx<0);
+    puts("PASS: KEY3 can drive out from the position that previously triggered the expanded bay boundary");
+}
+
 static void fd_terminal_aim_once(void)
 {
     fd_regular_load();
@@ -315,7 +373,7 @@ static void fd_terminal_aim_once(void)
     fd_dock_center_sample(5.2f,0,3.5f);
     encoder1.speed=20000;
     move();
-    assert(step==FD_INSERT && servo_angle==130);
+    assert(step==FD_INSERT && servo_angle==FD_LOADED_CLAW_DEG);
     assert(run.bearing>2 && run.bearing<=5 && Motor_DriveEnabled());
     puts("PASS: KEY3 locks translation within 4 cm, then starts 107 in the cycle its aim enters 5 deg");
 }
@@ -358,6 +416,27 @@ static void fd_wire_log(const char *label)
     }
 }
 
+static void fd_abandon_rechecks_orange_in_roi(void)
+{
+    fd_fixture();
+    mission.trip=2;
+    mission.stage=FD_ABANDON;
+    step=205;
+    mission.target_kind=VISION_ORANGE;
+    fd_choose_zone(VISION_ORANGE);
+    fd_camera(&vision.upper,0);
+    fd_lower_green();
+    vision.lower.objects[0].kind=VISION_ORANGE;
+    vision.lower.objects[0].in_safety_zone=1;
+    move(); stopped();
+    assert(step==204 && mission.grip_pending && !mission.loaded && servo_angle==FD_LOADED_CLAW_DEG);
+    fd_finish_grip_wait();
+    assert(step==206 && task_info.held_kind==VISION_ORANGE);
+    key_press(key4_Pin);
+    fd_wire_log("ROI_205");
+    puts("PASS: 205 detects orange in ROI without an upper target, closes and rechecks before 206");
+}
+
 static void fd_trial_bay_green(void)
 {
     vision.upper.count=3;
@@ -376,6 +455,16 @@ static void fd_assert_insert_wheels(float correction)
            fabsf(pid_motor4.target/WHEEL_SPEED_FACTOR-(50-correction))<.01f);
 }
 
+static void fd_retreat_clearance(float x,float y,float yaw)
+{
+    fd_test_pose(x,y,yaw); move();
+    assert(mission.stage==FD_RETREAT && body_motion.target_forward==-50 &&
+           servo_angle==FD_EMPTY_CLAW_DEG);
+    fd_test_pose(x,y+10.1f*outward(),yaw); move();
+    assert(mission.stage==FD_RETREAT && body_motion.target_forward==-50 &&
+           servo_angle==FD_EMPTY_CLAW_DEG);
+}
+
 static void fd_trial_insert(void)
 {
     unsigned i;
@@ -389,12 +478,12 @@ static void fd_trial_insert(void)
         assert(step==FD_ALIGN);
     }
     fd_dock_camera(gy(),dock_yaw(),0); fd_trial_bay_green(); move();
-    assert(step==FD_INSERT && mission.reason==FD_INSERT_FORWARD && servo_angle==130);
+    assert(step==FD_INSERT && mission.reason==FD_INSERT_FORWARD && servo_angle==FD_LOADED_CLAW_DEG);
     fd_assert_insert_wheels(0);
     fd_dock_camera(gy()-10*outward(),dock_yaw(),0);
     vision.lower.objects[0].kind=VISION_BLUE;
     move(); stopped();
-    assert(step==FD_INSERT && mission.reason==FD_BLUE_MOUTH && servo_angle==130);
+    assert(step==FD_INSERT && mission.reason==FD_BLUE_MOUTH && servo_angle==FD_LOADED_CLAW_DEG);
     for (i=0;i<3;++i) {
         fd_dock_camera(gy()-10*outward(),dock_yaw(),0); move();
         if (i<2) stopped();
@@ -402,7 +491,7 @@ static void fd_trial_insert(void)
     fd_assert_insert_wheels(0);
     fd_dock_camera(raw_end+.1f*outward(),dock_yaw(),0); fd_trial_bay_green(); move();
     fd_assert_insert_wheels(0);
-    assert(servo_angle==130);
+    assert(servo_angle==FD_LOADED_CLAW_DEG);
     for (i=0;i<7 && mission.sent_plan.stage!=FD_INSERT;++i) {
         fd_dock_camera(raw_end+.1f*outward(),dock_yaw(),0); move();
     }
@@ -421,13 +510,15 @@ static void fd_trial_insert(void)
     field_material_map.count=1;
     mission.blue[0]=(FdBlue){{gx(),gy()-28*outward()},0};
     mission.blue_count=1;
-    /* Advertise the 35 cm plan, then approach 35 cm with a large yaw offset. */
-    for (i=0;i<7;++i) {
-        fd_test_pose(gx(),map_end,dock_yaw()+12);
-        move();
-    }
+    fd_retreat_clearance(gx(),map_end,dock_yaw()+12);
     assert(step==FD_RETREAT && Motor_DriveEnabled() && body_motion.target_forward==-50 &&
            body_motion.target_right==0 && body_motion.target_turn==0);
+    for (i=0;i<7 && mission.sent_plan.stage!=FD_RETREAT;++i) {
+        fd_test_pose(gx(),map_end+10.1f*outward(),dock_yaw()+12);
+        move();
+        assert(step==FD_RETREAT && servo_angle==FD_EMPTY_CLAW_DEG && body_motion.target_forward==-50);
+    }
+    assert(mission.sent_plan.stage==FD_RETREAT);
     fd_test_pose(gx(),map_end+34.9f*outward(),dock_yaw()+12); move();
     assert(step==FD_RETREAT && body_motion.target_forward==-50);
     key_press(key4_Pin);
@@ -447,16 +538,16 @@ static void fd_trial_at_logged_pose(void)
     next=fd_at(origin,yaw*FD_RAD,0,FD_INSERT_CM);
     assert(!fd_leg(origin,next,1,yaw*FD_RAD,0,NULL));
     move();
-    assert(step==FD_INSERT && servo_angle==130);
+    assert(step==FD_INSERT && servo_angle==FD_LOADED_CLAW_DEG);
     fd_assert_insert_wheels(0);
     move();
-    assert(mission.reason==FD_INSERT_FORWARD && servo_angle==130);
+    assert(mission.reason==FD_INSERT_FORWARD && servo_angle==FD_LOADED_CLAW_DEG);
     fd_assert_insert_wheels(0);
     mid=fd_at(origin,yaw*FD_RAD,.56409f,10.78937f);
     fd_test_pose(mid.x,mid.y,yaw+2.03992f);
     fd_camera(&vision.upper,0); fd_lower_green();
     move();
-    assert(servo_angle==130 && fabsf(fd_wrap(field_map.robot.yaw-mission.insert_yaw))>2*FD_RAD);
+    assert(servo_angle==FD_LOADED_CLAW_DEG && fabsf(fd_wrap(field_map.robot.yaw-mission.insert_yaw))>2*FD_RAD);
     fd_assert_insert_wheels(-2.03992f);
 
     fd_test_pose(mid.x,mid.y,yaw-6);
@@ -469,7 +560,7 @@ static void fd_trial_at_logged_pose(void)
     fd_camera(&vision.upper,1); fd_lower_green();
     fd_item(&vision.upper,0,VISION_ORANGE,block.x,block.y,0);
     move(); fd_assert_insert_wheels(-7.45990f);
-    assert(servo_angle==130);
+    assert(servo_angle==FD_LOADED_CLAW_DEG);
     next=fd_at(origin,yaw*FD_RAD,0,FD_INSERT_CM+.05f);
     fd_test_pose(next.x,next.y,yaw);
     fd_camera(&vision.upper,0); fd_lower_green();
@@ -524,7 +615,7 @@ static void fd_side_step_for_green(uint8_t clears)
     fd_item(&vision.upper,1,VISION_ORANGE,orange.x,orange.y,0);
     fd_lower_green(); move();
     assert(step==203 && mission.mouth_phase==FD_MOUTH_SIDESTEP &&
-           mission.reason==FD_MOUTH_AVOID && servo_angle==50);
+           mission.reason==FD_MOUTH_AVOID && servo_angle==FD_EMPTY_CLAW_DEG);
     assert(fabsf(mission.plan.next.x-side_x)<.01f && fabsf(mission.plan.next.y-150)<.01f);
     assert(body_motion.target_forward==0 && body_motion.target_right<0 && body_motion.target_turn==0);
     if (clears) {
@@ -552,11 +643,11 @@ static void fd_side_step_for_green(uint8_t clears)
     move();
     assert(mission.mouth_phase==FD_MOUTH_IDLE);
     if (clears) {
-        assert(step==203 && mission.target_kind==VISION_ORANGE && servo_angle==50);
+        assert(step==203 && mission.target_kind==VISION_ORANGE && servo_angle==FD_EMPTY_CLAW_DEG);
         move();
         assert(Motor_DriveEnabled() && body_motion.target_forward>0);
     } else {
-        assert(step==201 && mission.mouth_reselect && servo_angle==50);
+        assert(step==201 && mission.mouth_reselect && servo_angle==FD_EMPTY_CLAW_DEG);
         stopped();
         fd_test_pose(side_x,150,0);
         fd_camera(&vision.upper,2);
@@ -569,6 +660,216 @@ static void fd_side_step_for_green(uint8_t clears)
     fd_wire_log(clears?"MOUTH_RESUME":"MOUTH_RESELECT");
     puts(clears?"PASS: a located green at the mouth triggers a safe 12 cm lateral move and resumes the orange target":
                 "PASS: a green still in the mouth after the sidestep returns to 201 and reselects when clear");
+}
+
+static FdPoint fd_start_orange_chase(void)
+{
+    const FdPoint orange={150,150+48*outward()};
+    const FdPoint green={158,150+14*outward()};
+    const float yaw=yard_yaw();
+    fd_fixture();
+    mission.trip=2;
+    mission.target_kind=VISION_ORANGE;
+    fd_choose_zone(VISION_ORANGE);
+    fd_test_pose(150,150,yaw);
+    fd_camera(&vision.upper,2);
+    fd_item(&vision.upper,0,VISION_GREEN,green.x,green.y,0);
+    fd_item(&vision.upper,1,VISION_ORANGE,orange.x,orange.y,0);
+    fd_camera(&vision.lower,0);
+    fd_begin_chase((FdTarget){orange,&vision.upper.objects[1],48,0});
+    move();
+    assert(step==203 && mission.origin==2 && body_motion.target_forward>0);
+    return orange;
+}
+
+static void fd_wrong_mouth_pose(float distance_cm)
+{
+    fd_test_pose(150,150-distance_cm*outward(),yard_yaw());
+}
+
+static void fd_wrong_mouth_mark_stopped(float distance_cm)
+{
+    fd_wrong_mouth_pose(distance_cm);
+    move(); stopped();
+    assert(step==111 && mission.recovery==FD_RECOVERY_RECHECK);
+}
+
+static void fd_wrong_mouth_reverses_30(void)
+{
+    const FdPoint target=fd_start_orange_chase();
+    unsigned i;
+    uint32_t stop_frame;
+    float stop_y;
+    fd_lower_green();
+    vision.lower.objects[0].in_safety_zone=1;
+    move();
+    assert(step==111 && mission.mouth_reverse.cause==FD_MOUTH_WRONG_COLOR &&
+           mission.recovery==FD_RECOVERY_BACK && mission.mouth_reverse.segment==1);
+    assert(servo_angle==FD_EMPTY_CLAW_DEG && mission.mouth_phase==FD_MOUTH_IDLE &&
+           body_motion.target_forward==-50 && body_motion.target_right==0 && body_motion.target_turn==0);
+    for (i=1;i<=2;++i) {
+        fd_wrong_mouth_pose(5.0f*i);
+        fd_lower_green();
+        move();
+        assert(step==111 && mission.mouth_reverse.segment==1 &&
+               fabsf(mission.retreat_origin.y-150)<.01f && body_motion.target_forward==-50);
+    }
+    fd_wrong_mouth_pose(15);
+    fd_lower_green();
+    move(); stopped();
+    assert(mission.recovery==FD_RECOVERY_SETTLE && mission.reason==FD_CLEAR_MOUTH_WAIT);
+    move(); stopped();
+    assert(mission.recovery==FD_RECOVERY_SETTLE); /* Still the same encoder sample. */
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    encoder2.speed=9000;
+    move(); stopped();
+    assert(mission.recovery==FD_RECOVERY_SETTLE && mission.mouth_reverse.segment==1);
+    encoder2.speed=0;
+    fd_wrong_mouth_mark_stopped(15);
+    stop_frame=vision.lower.frame_id;
+    stop_y=fd_car().y;
+
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    vision.lower.age_ms=tick-mission.recheck_since+1U;
+    move(); stopped();
+    assert(step==111 && mission.mouth_reverse.segment==1);
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    vision.lower.frame_id=stop_frame;
+    move(); stopped();
+    assert(step==111 && mission.recovery==FD_RECOVERY_RECHECK);
+
+    fd_wrong_mouth_pose(15);
+    fd_lower_green();
+    move();
+    assert(step==111 && mission.mouth_reverse.segment==2 && mission.recovery==FD_RECOVERY_BACK &&
+           fabsf(mission.retreat_origin.y-stop_y)<.01f && body_motion.target_forward==-50);
+    fd_wrong_mouth_pose(29.9f);
+    fd_lower_green();
+    move();
+    assert(step==111 && mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
+    fd_wrong_mouth_pose(30);
+    fd_camera(&vision.lower,0);
+    move(); stopped();
+    assert(step==111 && mission.recovery==FD_RECOVERY_SETTLE);
+    fd_wrong_mouth_mark_stopped(30);
+
+    fd_wrong_mouth_pose(30);
+    fd_camera(&vision.lower,0);
+    move(); stopped();
+    assert(step==203 && mission.reason==FD_CLEAR_MOUTH_DONE && mission.recovery==FD_RECOVERY_FIND &&
+           mission.target_kind==VISION_ORANGE && fd_dist(mission.selected,target)<.15f &&
+           servo_angle==FD_EMPTY_CLAW_DEG);
+    fd_camera(&vision.upper,1);
+    fd_item(&vision.upper,0,VISION_ORANGE,target.x,target.y,0);
+    move();
+    assert(step==203 && mission.recovery==FD_RECOVERY_IDLE &&
+           mission.target_kind==VISION_ORANGE && body_motion.target_forward==50);
+    key_press(key4_Pin); stopped();
+    fd_wire_log("MOUTH_REVERSE_30");
+    puts("PASS: wrong green in orange pickup uses 111, two 15 cm legs, fresh frames, then resumes orange");
+}
+
+static void fd_wrong_mouth_clears_in_15(void)
+{
+    const FdPoint target=fd_start_orange_chase();
+    /* Keep the committed target while passing through the 201 empty-mouth gate. */
+    fd_state(FD_SELECT,FD_MOUTH_RESELECT);
+    fd_lower_green();
+    move();
+    assert(step==111 && mission.mouth_reverse.cause==FD_MOUTH_WRONG_COLOR &&
+           mission.mouth_reverse.segment==1 && body_motion.target_forward==-50);
+    fd_wrong_mouth_pose(15);
+    fd_lower_green();
+    move(); stopped();
+    fd_wrong_mouth_mark_stopped(15);
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    move(); stopped();
+    assert(step==203 && mission.reason==FD_CLEAR_MOUTH_DONE &&
+           mission.mouth_reverse.segment==1 && fd_dist(mission.selected,target)<.15f);
+    puts("PASS: wrong-mouth recovery precedes the 201 empty-mouth gate and exits on the first clear leg");
+}
+
+static void fd_wrong_mouth_waits_for_lower(void)
+{
+    fd_start_orange_chase();
+    fd_lower_green(); move();
+    fd_wrong_mouth_pose(15); fd_lower_green(); move(); stopped();
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    vision.lower.age_ms=FD_LOWER_AGE_MS+1U;
+    move(); stopped();
+    assert(step==111 && mission.recovery==FD_RECOVERY_RECHECK && !mission.lower_ready);
+    vision.lower.available=0;
+    tick+=FD_WAIT+1U;
+    fd_wrong_mouth_pose(15); move(); stopped();
+    assert(step==111 && mission.reason==FD_CLEAR_MOUTH_WAIT && mission.mouth_reverse.segment==1 &&
+           mission.outcome==FD_RUNNING && !mission.lower_ready);
+    fd_wrong_mouth_pose(15);
+    fd_camera(&vision.lower,0);
+    move(); stopped();
+    assert(step==203 && mission.reason==FD_CLEAR_MOUTH_DONE);
+    puts("PASS: expired or absent lower frames keep 111 stopped until a fresh empty frame");
+}
+
+static void fd_wrong_mouth_key4(void)
+{
+    fd_start_orange_chase();
+    fd_lower_green(); move();
+    fd_wrong_mouth_pose(5);
+    fd_lower_green(); vision.lower.objects[0].kind=VISION_BLUE;
+    move(); stopped();
+    assert(step==111 && mission.reason==FD_BLUE_MOUTH && mission.recovery==FD_RECOVERY_BACK);
+    for (unsigned i=0;i<3;++i) {
+        fd_wrong_mouth_pose(5);
+        fd_camera(&vision.lower,0);
+        move();
+    }
+    assert(step==111 && body_motion.target_forward==-50 && mission.mouth_reverse.segment==1 &&
+           fabsf(fd_reverse_distance(fd_car())-5)<.01f);
+    key_press(key4_Pin);
+    assert(step==0 && !first_delivery_controls() && mission.outcome==FD_INTERRUPTED && hui_log.sealed);
+    stopped();
+    fd_wrong_mouth_pose(5); fd_lower_green(); move(); stopped();
+    fd_wire_log("MOUTH_REVERSE_KEY4");
+    puts("PASS: blue pauses the same wrong-mouth leg and KEY4 interrupts it at 5 cm");
+}
+
+static void fd_multiple_mouth_keeps_retreating(void)
+{
+    fd_start_orange_chase();
+    fd_state(FD_LOAD,FD_VERIFY_LOAD);
+    fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
+    move(); stopped();
+    assert(mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
+    fd_camera(&vision.lower,2);
+    for (unsigned i=0;i<2;++i) {
+        vision.lower.objects[i].kind=VISION_ORANGE;
+        vision.lower.objects[i].in_roi=1;
+    }
+    move(); stopped();
+    assert(step==111 && mission.mouth_reverse.cause==FD_MOUTH_MULTIPLE &&
+           mission.recovery==FD_RECOVERY_OPEN && !mission.grip_pending &&
+           servo_angle==FD_EMPTY_CLAW_DEG);
+    tick=mission.mouth_reverse.opened_at+FD_GRIP_WAIT_MS-41U;
+    fd_wrong_mouth_pose(0); move(); stopped();
+    ++tick; move();
+    assert(step==111 && mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
+    fd_wrong_mouth_pose(15); move(); stopped();
+    fd_wrong_mouth_mark_stopped(15);
+    fd_wrong_mouth_pose(15);
+    fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
+    move();
+    assert(step==111 && mission.mouth_reverse.segment==2 && servo_angle==FD_EMPTY_CLAW_DEG &&
+           body_motion.target_forward==-50 && !mission.grip_pending);
+    fd_wrong_mouth_pose(30); move(); stopped();
+    fd_wrong_mouth_mark_stopped(30);
+    fd_wrong_mouth_pose(30); fd_camera(&vision.lower,0); move(); stopped();
+    assert(step==203 && mission.reason==FD_CLEAR_MOUTH_DONE);
+    puts("PASS: two same-color blocks enter 111 and one remaining target still requires another leg");
 }
 
 static void fd_push_latched_load(void)
@@ -587,7 +888,7 @@ static void fd_push_latched_load(void)
         vision.lower.count=2;
         vision.lower.objects[1]=vision.lower.objects[0];
         move();
-        assert(step==FD_INSERT && mission.loaded && servo_angle==130);
+        assert(step==FD_INSERT && mission.loaded && servo_angle==FD_LOADED_CLAW_DEG);
         fd_assert_insert_wheels(0);
     }
     assert(mission.reason==FD_INSERT_FORWARD && !task_info.inside_frames);
@@ -606,7 +907,7 @@ static void fd_push_latched_load(void)
     fd_dock_camera(gy()-FD_INSERT_CM*outward(),dock_yaw(),0);
     vision.lower.objects[0].kind=VISION_BLUE;
     move(); stopped();
-    assert(step==FD_INSERT && mission.reason==FD_BLUE_MOUTH && servo_angle==130);
+    assert(step==FD_INSERT && mission.reason==FD_BLUE_MOUTH && servo_angle==FD_LOADED_CLAW_DEG);
     key_press(key4_Pin);
     assert(!mission.owns && mission.outcome==FD_INTERRUPTED);
     stopped();
@@ -637,7 +938,8 @@ static void fd_chase_direct_and_detour(void)
     fd_item(&vision.upper,0,VISION_GREEN,mission.selected.x,mission.selected.y,0);
     vision.upper.objects[0].angle=-6;
     move();
-    assert(body_motion.target_forward==50 && body_motion.target_right==0);
+    assert(body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S &&
+           body_motion.target_right==0 && servo_angle==FD_EMPTY_CLAW_DEG);
 
     fd_fixture();
     /* The next field run also rejected the straight-route width at this yaw. */
@@ -718,15 +1020,15 @@ static void fd_pickup_requires_forward(void)
 
     fd_camera(&vision.upper,1); fd_lower_green();
     fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
-    move(); assert(step==FD_CHASE && mission.chase_forward);
+    move(); assert(step==FD_CHASE && mission.chase_forward &&
+                   body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S && servo_angle==FD_EMPTY_CLAW_DEG);
     fd_test_pose(180,150.50f,0);
     fd_camera(&vision.upper,1); fd_lower_green();
     fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
     move(); assert(step==FD_CHASE && mission.chase_progress<1);
     fd_test_pose(180,151.45f,0);
-    fd_camera(&vision.upper,1); fd_lower_green();
-    fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
-    move(); stopped(); assert(step==FD_LOAD);
+    fd_camera(&vision.upper,0); fd_lower_green();
+    move(); stopped(); assert(step==FD_LOAD && mission.recovery==FD_RECOVERY_IDLE);
 
     tick=mission.entered+FD_WAIT;
     fd_test_pose(180,151.45f,0);
@@ -734,6 +1036,7 @@ static void fd_pickup_requires_forward(void)
     fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
     move(); assert(step==FD_SEARCH && mission.failed_pickup_count==1);
     move(); assert(step==FD_SEARCH);
+    fd_test_pose(180,151.45f,0); fd_camera(&vision.lower,0);
     fd_camera(&vision.upper,2);
     fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
     fd_item(&vision.upper,1,VISION_GREEN,other.x,other.y,0);
@@ -742,6 +1045,105 @@ static void fd_pickup_requires_forward(void)
     field_map.points[1]=(FieldPoint){other.x,other.y,0,2,1};
     move(); assert(step==FD_CHASE && mission.target_lock.track==2);
     puts("PASS: target lock, turn-only cannot enter 104, forward progress permits it, failed pickup skipped");
+}
+
+static void fd_retry_after_pickup_loss(uint16_t trip)
+{
+    const FdPoint target={180,172},pushed={180,190};
+    unsigned i;
+    fd_fixture();
+    mission.trip=trip;
+    fd_test_pose(180,150,0);
+    fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
+    fd_item(&vision.upper,0,VISION_GREEN,target.x,target.y,0);
+    fd_begin_chase((FdTarget){target,&vision.upper.objects[0],22,1});
+    move();
+    assert(mission.pickup_locked && body_motion.target_forward==50 && servo_angle==FD_EMPTY_CLAW_DEG);
+
+    fd_test_pose(180,157,0);
+    fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
+    move();
+    assert(step==111 && mission.recovery==FD_RECOVERY_BACK &&
+           mission.reason==FD_PICKUP_REVERSE && servo_angle==FD_EMPTY_CLAW_DEG &&
+           body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
+    assert(mission.plan.kind==FD_NEXT_POINT && fabsf(mission.plan.next.y-142)<.01f);
+
+    for (i=1;i<=7;++i) {
+        fd_test_pose(180,157-2.0f*i,0);
+        fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
+        move();
+        assert(step==111 && servo_angle==FD_EMPTY_CLAW_DEG &&
+               body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
+    }
+    assert(mission.sent_plan.stage==FD_RECOVER);
+    fd_test_pose(180,142.1f,0);
+    fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
+    fd_item(&vision.upper,0,VISION_GREEN,pushed.x,pushed.y,0);
+    move(); assert(step==111 && mission.recovery==FD_RECOVERY_BACK &&
+                   body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
+    fd_test_pose(180,141.9f,0);
+    fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
+    fd_item(&vision.upper,0,VISION_GREEN,pushed.x,pushed.y,0);
+    move(); stopped();
+    assert(step==(trip==1?103:203) && mission.recovery==FD_RECOVERY_FIND &&
+           mission.reason==FD_PICKUP_REACQUIRE);
+    if (trip>1) {
+        fd_camera(&vision.upper,0); move();
+        assert(step==203 && mission.reason==FD_REACQUIRE_LEFT && body_motion.target_turn<0 &&
+               servo_angle==FD_EMPTY_CLAW_DEG);
+        fd_camera(&vision.upper,1);
+        fd_item(&vision.upper,0,VISION_GREEN,pushed.x,pushed.y,0);
+    }
+    move();
+    assert(step==(trip==1?103:203) && mission.recovery==FD_RECOVERY_IDLE &&
+           fd_dist(mission.selected,pushed)<.1f && body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S);
+    key_press(key4_Pin);
+    if (trip==1) fd_wire_log("PICKUP_RETRY");
+    puts("PASS: near pickup loss reverses 15 cm, then tracks the displaced target again");
+}
+
+static void fd_retry_sweep_pose(float yaw)
+{
+    fd_test_pose(180,150,yaw);
+    fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
+}
+
+static void fd_retry_sweep(uint8_t reaches_headings)
+{
+    fd_fixture();
+    mission.trip=2;
+    mission.stage=FD_RECOVER;
+    mission.selected=(FdPoint){180,100};
+    fd_retry_sweep_pose(170);
+    fd_resume_chase(FD_PICKUP_REACQUIRE);
+    move();
+    assert(step==203 && mission.reason==FD_REACQUIRE_LEFT &&
+           body_motion.target_forward==0 && body_motion.target_right==0 &&
+           body_motion.target_turn==-FD_REACQUIRE_TURN_DPS);
+    if (reaches_headings) {
+        fd_retry_sweep_pose(126); move();
+        assert(mission.reason==FD_REACQUIRE_LEFT && body_motion.target_turn<0);
+        fd_retry_sweep_pose(124.9f); move();
+        assert(mission.reason==FD_REACQUIRE_RIGHT && body_motion.target_turn==FD_REACQUIRE_TURN_DPS);
+        fd_retry_sweep_pose(-146); move();
+        assert(mission.reason==FD_REACQUIRE_RIGHT && body_motion.target_turn>0);
+        fd_retry_sweep_pose(-144.9f); move();
+        assert(mission.reason==FD_REACQUIRE_CENTRE && body_motion.target_turn==-FD_REACQUIRE_TURN_DPS);
+        fd_retry_sweep_pose(172); move();
+        assert(mission.reason==FD_REACQUIRE_CENTRE && body_motion.target_turn<0);
+        fd_retry_sweep_pose(169.9f); move();
+    } else {
+        tick=mission.entered+FD_WAIT-41;
+        fd_retry_sweep_pose(160); move();
+        assert(step==203 && body_motion.target_turn<0);
+        ++tick; move();
+    }
+    assert(step==205 && mission.recovery==FD_RECOVERY_IDLE); stopped();
+    move(); assert(step==201); stopped();
+    key_press(key4_Pin);
+    if (reaches_headings) fd_wire_log("PICKUP_SWEEP");
+    puts(reaches_headings?"PASS: 203 sweeps left 45, right 90, left 45 across yaw wrap before reselecting":
+                           "PASS: 203 stops an incomplete sweep at the 3 second deadline and reselects");
 }
 
 static void fd_approach_turn_and_wait(void)
@@ -830,7 +1232,6 @@ static void fd_old_point(void)
     puts("PASS: historical points still require distinct clear frames");
 }
 
-#if defined(FD_ENABLE_RETURN_RECHECK)
 static void fd_return_recovery(uint8_t found)
 {
     unsigned i;
@@ -863,9 +1264,9 @@ static void fd_return_recovery(uint8_t found)
         assert(mission.recovery==FD_RECOVERY_IDLE && Motor_DriveEnabled());
     }
     fd_test_pose(x,y,dock_yaw()); fd_camera(&vision.lower,0); move();
-    assert(step==(found?106:206) && mission.recovery==FD_RECOVERY_BACK &&
+    assert(step==111 && mission.recovery==FD_RECOVERY_BACK &&
            mission.reason==FD_RECOVER_REVERSE && !mission.dock_active);
-    assert(task_info.outside_frames==1 && !task_info.inside_frames && servo_angle==130 &&
+    assert(task_info.outside_frames==1 && !task_info.inside_frames && servo_angle==FD_LOADED_CLAW_DEG &&
            body_motion.target_forward==-50);
 
     mission.blue[0]=(FdBlue){{x,y+7*outward()},0};
@@ -875,7 +1276,7 @@ static void fd_return_recovery(uint8_t found)
     mission.blue_count=0;
     fd_test_pose(x,y,dock_yaw()); fd_lower_green(); vision.lower.objects[0].kind=VISION_BLUE;
     move(); stopped();
-    assert(mission.recovery==FD_RECOVERY_BACK && mission.reason==FD_BLUE_MOUTH && servo_angle==130);
+    assert(mission.recovery==FD_RECOVERY_BACK && mission.reason==FD_BLUE_MOUTH && servo_angle==FD_LOADED_CLAW_DEG);
     for (i=0;i<3;++i) {
         fd_test_pose(x,y,dock_yaw()); fd_camera(&vision.lower,0); move();
         if (i<2) stopped();
@@ -884,31 +1285,41 @@ static void fd_return_recovery(uint8_t found)
     fd_test_pose(x,y+14.9f*outward(),dock_yaw()); fd_camera(&vision.lower,0); move();
     assert(mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
     fd_test_pose(x,y+15*outward(),dock_yaw()); fd_camera(&vision.lower,0); move(); stopped();
-    assert(mission.recovery==FD_RECOVERY_RECHECK && mission.reason==FD_RECOVER_LOOK && servo_angle==130);
+    assert(step==111 && mission.recovery==FD_RECOVERY_RECHECK &&
+           mission.reason==FD_RECOVER_LOOK && servo_angle==FD_LOADED_CLAW_DEG);
     move(); /* A repeated pre-stop frame is still ineligible. */
     fd_test_pose(x,y+15*outward(),dock_yaw()); fd_camera(&vision.lower,0);
     vision.lower.age_ms=41; /* A different frame, but exposed before reaching 15 cm. */
     move(); stopped();
-    assert(mission.recovery==FD_RECOVERY_RECHECK && !task_info.outside_frames && servo_angle==130);
+    assert(mission.recovery==FD_RECOVERY_RECHECK && !task_info.outside_frames && servo_angle==FD_LOADED_CLAW_DEG);
 
     fd_test_pose(x,y+15*outward(),dock_yaw());
     if (found) fd_lower_green();
     else fd_camera(&vision.lower,0);
     move();
-    assert(mission.recovery==FD_RECOVERY_IDLE);
     if (found) {
-        assert(step==106 && mission.reason==FD_RECOVER_RESUME && mission.dock_active &&
-               mission.loaded && servo_angle==130 && hui_ku_stage()==HUI_INIT);
+        assert(step==106 && mission.recovery==FD_RECOVERY_IDLE &&
+               mission.reason==FD_RECOVER_RESUME && mission.dock_active &&
+               mission.loaded && servo_angle==FD_LOADED_CLAW_DEG && hui_ku_stage()==HUI_INIT);
         move(); assert(Motor_DriveEnabled() && step==106);
     } else {
-        assert(step==201 && mission.reason==FD_RECOVER_EMPTY && !mission.loaded &&
-               !mission.dock_active && task_info.held_kind==VISION_NONE && servo_angle==50);
+        const float dropped_y=y-FD_LOAD_NOSE*outward();
+        assert(step==203 && mission.recovery==FD_RECOVERY_FIND &&
+               mission.reason==FD_RECOVER_EMPTY && !mission.loaded && !mission.dock_active &&
+               task_info.held_kind==VISION_NONE && servo_angle==FD_EMPTY_CLAW_DEG);
         stopped();
+        fd_test_pose(x,y+15*outward(),dock_yaw());
+        fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
+        fd_item(&vision.upper,0,kind,x,dropped_y,0);
+        move();
+        assert(step==203 && mission.recovery==FD_RECOVERY_IDLE &&
+               fabsf(mission.selected.y-dropped_y)<.1f &&
+               body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S && servo_angle==FD_EMPTY_CLAW_DEG);
     }
     key_press(key4_Pin);assert(!first_delivery_controls() && step==0 && hui_log.sealed);
     fd_wire_log(found?"RECOVER_FOUND":"RECOVER_EMPTY");
-    puts(found?"PASS: 106 reverses exactly 15 cm, uses fresh confirmation and resumes the same dock":
-               "PASS: 206 reverses exactly 15 cm, uses fresh empty evidence and reselects");
+    puts(found?"PASS: 106 uses 111 for 15 cm retreat, then fresh cargo confirmation resumes the same dock":
+               "PASS: 206 uses 111 for 15 cm retreat, then fresh empty evidence resumes 203 at the drop location");
 }
 
 static void fd_key4_during_recovery(void)
@@ -917,51 +1328,13 @@ static void fd_key4_during_recovery(void)
     vision.lower.available=0;
     move();
     fd_test_pose(gx(),150,dock_yaw()); fd_camera(&vision.lower,0); move();
-    assert(mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
+    assert(step==111 && mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
     key_press(key4_Pin);
     assert(step==0 && mission.outcome==FD_INTERRUPTED);
     stopped();
     move(); stopped();
     puts("PASS: KEY4 immediately interrupts the 15 cm recovery and clears motion");
 }
-#else
-static void fd_return_orange_without_recheck(void)
-{
-    unsigned i;
-    const HuiKuZone zone=hui_ku_zone(1);
-    fd_regular_load();
-    mission.trip=2;
-    mission.target_kind=task_info.held_kind=VISION_ORANGE;
-    fd_choose_zone(VISION_ORANGE);
-    fd_start_home(FD_ONE_OBJECT);
-
-    for (i=0;i<3;++i) {
-        fd_test_pose(zone.gx,150,dock_yaw());
-        fd_camera(&vision.upper,0); fd_camera(&vision.lower,0);
-        move();
-        assert(step==206 && mission.loaded && mission.dock_active && servo_angle==130 &&
-               mission.recovery==FD_RECOVERY_IDLE && Motor_DriveEnabled() &&
-               body_motion.target_forward>0);
-    }
-    assert(task_info.outside_frames==3 && !task_info.inside_frames);
-
-    fd_lower_green(); vision.lower.objects[0].kind=VISION_BLUE;
-    move(); stopped();
-    assert(step==206 && mission.reason==FD_BLUE_MOUTH && servo_angle==130);
-    for (i=0;i<3;++i) {
-        fd_test_pose(zone.gx,zone.gy,dock_yaw());
-        fd_camera(&vision.lower,0); fd_camera(&vision.upper,1);
-        fd_item(&vision.upper,0,zone.kind,zone.zx,zone.zy,0);
-        move();
-        if (i<2) stopped();
-    }
-    assert(step==207 && mission.loaded && servo_angle==130);
-    fd_assert_insert_wheels(0);
-    key_press(key4_Pin); stopped();
-    assert(step==0 && mission.outcome==FD_INTERRUPTED);
-    puts("PASS: orange in 206 keeps returning with empty lower frames, stops for blue, then reaches 207; KEY4 still stops");
-}
-#endif
 
 static void fd_colour_corridor(void)
 {
@@ -1070,14 +1443,14 @@ static void fd_transport_dock(VisionKind cargo)
     fd_dock_snapshot(zone,cargo,zone.gy);
     fd_uart_cameras();
     move();
-    assert(mission.stage==FD_INSERT && step==(first?107:207) && servo_angle==130);
+    assert(mission.stage==FD_INSERT && step==(first?107:207) && servo_angle==FD_LOADED_CLAW_DEG);
     encoder1.speed=encoder2.speed=encoder3.speed=encoder4.speed=0;
     assert(run.zone.kind==zone.kind);
     fd_assert_insert_wheels(0);
     fd_dock_snapshot(zone,cargo,zone.gy-(FD_INSERT_CM-2)*outward()); fd_uart_cameras();
     vision.lower.age_ms=301;
     move();
-    assert(mission.stage==FD_INSERT && servo_angle==130);
+    assert(mission.stage==FD_INSERT && servo_angle==FD_LOADED_CLAW_DEG);
     fd_assert_insert_wheels(0);
     fd_dock_snapshot(zone,cargo,zone.gy-FD_INSERT_CM*outward()); fd_uart_cameras(); move();
     assert(mission.stage==FD_RETREAT && mission.release_state==1 && servo_angle==50); stopped();
@@ -1085,7 +1458,7 @@ static void fd_transport_dock(VisionKind cargo)
            mission.released_count==released_before+1U);
     assert(fabsf(fd_car().y-released)<.01f);
     vision.connected=0;
-    fd_test_pose(zone.gx,released,dock_yaw()); move();
+    fd_retreat_clearance(zone.gx,released,dock_yaw());
     assert(step==(first?108:208) && body_motion.target_forward==-50);
     fd_test_pose(zone.gx,released+34.9f*outward(),dock_yaw()); move();
     assert(step==(first?108:208) && body_motion.target_forward==-50);
@@ -1106,13 +1479,23 @@ static void fd_pick_visible(VisionKind kind,FdPoint object)
     fd_camera(&vision.upper,1); fd_camera(&vision.lower,0);
     fd_item(&vision.upper,0,kind,object.x,object.y,0);
     fd_uart_cameras(); move();
-    assert(body_motion.target_forward==50 && mission.pickup_locked);
+    assert(servo_angle==FD_EMPTY_CLAW_DEG && mission.pickup_locked &&
+           body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S);
     fd_test_pose(object.x,object.y-24*outward(),yard_yaw());
-    fd_camera(&vision.upper,1); fd_camera(&vision.lower,1);
+    fd_camera(&vision.upper,1); fd_camera(&vision.lower,kind==VISION_ORANGE?3:1);
     fd_item(&vision.upper,0,kind,object.x,object.y,0);
     fd_item(&vision.lower,0,kind,object.x,object.y-9*outward(),1);
+    if (kind==VISION_ORANGE) {
+        vision.lower.objects[0].in_safety_zone=1;
+        vision.lower.objects[1]=(VisionObject){.kind=VISION_ORANGE,.in_safety_zone=1};
+        vision.lower.objects[2].kind=hui_ku_zone(1).kind;
+    }
     fd_uart_cameras(); move();
-    assert(step==204 && !mission.loaded);
+    assert(step==204 && !mission.loaded && task_info.inside_frames==1);
+    if (kind==VISION_ORANGE) {
+        assert(vision.lower.objects[0].in_safety_zone && vision.lower.objects[1].in_safety_zone);
+        puts("PASS: 203 accepts one orange inside the ROI despite the zone flag and a second orange outside the ROI");
+    }
     fd_test_pose(object.x,object.y-24*outward(),yard_yaw());
     fd_camera(&vision.lower,0);
     fd_uart_frame("lower",&vision.lower);
@@ -1120,9 +1503,9 @@ static void fd_pick_visible(VisionKind kind,FdPoint object)
     fd_uart_frame("lower",&vision.lower);
     vision_process(); move();
     assert(task_info.inside_frames==1 && task_info.outside_frames==2);
-    assert(step==204 && mission.grip_pending && servo_angle==130);
+    assert(step==204 && mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
     fd_finish_grip_wait();
-    assert(step==206 && mission.loaded && task_info.held_kind==kind && servo_angle==130);
+    assert(step==206 && mission.loaded && task_info.held_kind==kind);
 }
 
 static void fd_third_trip_and_finish(void)
@@ -1246,18 +1629,20 @@ int main(void)
 {
     tick=2000; Motor_Init(); assert(faraway_init());
     fd_pickup_requires_forward();fd_pickup_clears_green_memory();fd_two_at_pickup();
-    fd_grip_wait_stops_and_survives_empty();
+    fd_retry_after_pickup_loss(1);fd_retry_after_pickup_loss(2);
+    fd_retry_sweep(1);fd_retry_sweep(0);
+    fd_grip_wait_requires_fresh_lower();
+    fd_grip_recheck_empty();fd_abandon_rechecks_orange_in_roi();
     fd_colour_corridor();fd_chase_direct_and_detour();fd_approach_turn_and_wait();
     fd_blocks_and_search();fd_old_point();fd_trial_insert();fd_mixed_lower_view();
     fd_side_step_for_green(1);fd_side_step_for_green(0);
+    fd_wrong_mouth_reverses_30();fd_wrong_mouth_clears_in_15();
+    fd_wrong_mouth_waits_for_lower();fd_wrong_mouth_key4();fd_multiple_mouth_keeps_retreating();
     fd_terminal_aim_once();fd_trial_at_logged_pose();fd_return_detour_speed();fd_return_goal_margin();
+    fd_return_from_logged_bay_pose();
     fd_push_latched_load();
-#if defined(FD_ENABLE_RETURN_RECHECK)
     fd_return_recovery(1);fd_return_recovery(0);
     fd_key4_during_recovery();
-#else
-    fd_return_orange_without_recheck();
-#endif
     fd_terminal_turn_at_bay_edge();
     fd_key4_all_stages();
     fd_pick_round_two(0);fd_pick_round_two(1);fd_later_trip_timeout();

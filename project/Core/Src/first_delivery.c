@@ -4,6 +4,7 @@
 #include "field_map.h"
 #include "hui_ku.h"
 #include "imu.h"
+#include "key.h"
 #include "motor.h"
 #include <float.h>
 #include <math.h>
@@ -21,6 +22,9 @@
 #define FD_APPROACH_YAW_KP 2.5f
 #define FD_PICKUP_FORWARD_CM 1.0f
 #define FD_GRIP_WAIT_MS 300U
+#define FD_GRIP_EMPTY_VOTES 2U
+#define FD_EMPTY_CLAW_DEG 50
+#define FD_LOADED_CLAW_DEG 130
 #define FD_RETREAT_SPEED_CM_S 50.0f
 #define FD_INSERT_CM 36.0f
 #define FD_INSERT_MAP_CM 30.0f
@@ -45,8 +49,8 @@
 #define FD_DOCK_ESTIMATE_S 3.0f
 #define FD_EXIT_CM 35.0f
 #define FD_RECOVERY_CM 15.0f
-/* 恢复回库途中验夹时，取消下一行注释。 */
-// #define FD_ENABLE_RETURN_RECHECK
+#define FD_MOUTH_STOP_CM_S 2.0f
+#define FD_REACQUIRE_TURN_DPS 120.0f
 
 enum {
     FD_BEGIN, FD_PICK_ROUTE, FD_VISIBLE_OBJECT, FD_VERIFY_LOAD, FD_ONE_OBJECT,
@@ -57,13 +61,21 @@ enum {
     FD_RELEASE_REVERSE, FD_EXIT_TURN, FD_START_NEXT, FD_SEQUENCE_DONE,
     FD_RECOVER_REVERSE, FD_RECOVER_LOOK, FD_RECOVER_RESUME, FD_RECOVER_EMPTY,
     FD_NEXT_WEIGHTED_TRIP, FD_SCAN_NO_TARGET, FD_GRIP_CLOSING,
-    FD_MOUTH_AVOID, FD_MOUTH_RECHECK, FD_MOUTH_RESELECT
+    FD_MOUTH_AVOID, FD_MOUTH_RECHECK, FD_MOUTH_RESELECT,
+    /* Keep reason IDs stable for exported logs. */
+    FD_PICKUP_REVERSE=54, FD_PICKUP_REACQUIRE,
+    FD_REACQUIRE_LEFT=59, FD_REACQUIRE_RIGHT, FD_REACQUIRE_CENTRE,
+    FD_GRIP_RECHECK, FD_GRIP_RECHECK_EMPTY,
+    FD_MOUTH_WRONG_COLOR, FD_MOUTH_MULTIPLE, FD_CLEAR_MOUTH_BACK,
+    FD_CLEAR_MOUTH_WAIT, FD_CLEAR_MOUTH_DONE
 };
 enum { FD_RUNNING, FD_SUCCESS, FD_PROTECTED, FD_INTERRUPTED=4 };
 enum { FD_NO_PATH, FD_DIRECT, FD_LEFT, FD_RIGHT, FD_SWITCH };
 enum { FD_NEXT_NONE, FD_NEXT_OBJECT, FD_NEXT_POINT, FD_NEXT_BAY, FD_NEXT_INSERT };
-enum { FD_RECOVERY_IDLE, FD_RECOVERY_BACK, FD_RECOVERY_RECHECK };
+enum { FD_RECOVERY_IDLE, FD_RECOVERY_BACK, FD_RECOVERY_RECHECK, FD_RECOVERY_FIND,
+       FD_RECOVERY_OPEN, FD_RECOVERY_SETTLE };
 enum { FD_MOUTH_IDLE, FD_MOUTH_SIDESTEP, FD_MOUTH_CHECK };
+enum { FD_MOUTH_ENTER, FD_MOUTH_LEG_START, FD_MOUTH_LEG_STOP, FD_MOUTH_REVIEW, FD_MOUTH_INTERRUPTED };
 enum { FD_E_LOWER=1, FD_E_UPPER=2, FD_E_BOX_CENTRES=4, FD_E_BLUE_XY=512 };
 enum { FD_LOWER_NO_VOTE, FD_LOWER_MATCH, FD_LOWER_EMPTY };
 enum { FD_LOWER_IN_ROI=16, FD_LOWER_IN_ZONE=32, FD_LOWER_HAS_XY=64, FD_LOWER_RANGE_VALID=128 };
@@ -74,6 +86,7 @@ typedef struct { FdPoint waypoint; float length; uint8_t mode; } FdRoute;
 typedef struct { FdPoint world; const VisionObject *object; float range; uint32_t track; } FdTarget;
 typedef struct { FdPoint point; uint32_t track; } FdPickupTarget;
 typedef struct { FdPoint next,goal; uint8_t stage,kind; } FdPlan;
+typedef struct { VisionKind kind; uint16_t kinds; uint8_t count; } FdMouth;
 typedef struct { int16_t x_cm,y_cm; uint8_t flags; } FdLowerObject;
 typedef struct {
     uint32_t observed_ms,frame;
@@ -104,7 +117,12 @@ static struct {
     uint16_t trip,released_count;
     uint8_t pickup_locked,seen_alternative,grip_pending;
     uint8_t mouth_phase,mouth_reselect;
-    uint8_t recovery;
+    uint8_t recovery,reacquire_turn;
+    struct {
+        uint32_t opened_at,stop_frame,stop_encoder_tick;
+        uint16_t segment;
+        uint8_t cause;
+    } mouth_reverse;
     uint8_t omitted_kind[FD_OMIT];
     VisionKind target_kind;
     FdChoice alternative;
@@ -128,10 +146,12 @@ static struct {
 
 static uint8_t fd_public_stage(uint8_t stage)
 {
+    if (stage==FD_RECOVER) return FD_RECOVER;
     return mission.trip>1 && stage>=FD_SELECT ? (uint8_t)(stage-FD_SELECT+201U) : stage;
 }
 
 static void fd_log_lower(void);
+static void fd_log_mouth_reverse(uint8_t event,const FdMouth *mouth);
 
 static void fd_choose_zone(VisionKind kind)
 {
@@ -234,7 +254,10 @@ static void fd_record(uint8_t kind,uint8_t from)
     if (mission.reason==FD_UNCERTAIN_LOAD || mission.reason==FD_LOWER_WAIT ||
         mission.reason==FD_BLUE_MOUTH || mission.reason==FD_GRIP_CLOSING ||
         mission.reason==FD_MOUTH_AVOID || mission.reason==FD_MOUTH_RECHECK ||
-        mission.reason==FD_MOUTH_RESELECT) fd_log_lower();
+        mission.reason==FD_MOUTH_RESELECT || mission.reason==FD_PICKUP_REVERSE ||
+        mission.reason==FD_RECOVER_REVERSE || mission.reason==FD_RECOVER_LOOK ||
+        mission.reason==FD_RECOVER_EMPTY || mission.reason==FD_RECOVER_RESUME ||
+        mission.reason==FD_GRIP_RECHECK || mission.reason==FD_GRIP_RECHECK_EMPTY) fd_log_lower();
     hui_log_record(kind,mission.now,&row,sizeof(row));
     mission.recorded_substage=(uint8_t)row.substage;
     mission.recorded_route=mission.route;
@@ -246,6 +269,8 @@ static void fd_state(uint8_t stage,uint8_t reason)
     if (stage!=old) {
         fd_stop(); mission.entered=mission.now; mission.waiting=0;
         mission.via_mode=0; mission.approach_aimed=0; mission.mouth_phase=FD_MOUTH_IDLE;
+        mission.recovery=FD_RECOVERY_IDLE;
+        mission.mouth_reverse.cause=0;
     }
     mission.stage=stage;
     step=fd_public_stage(stage);
@@ -260,6 +285,8 @@ static void fd_end(uint8_t outcome,uint8_t reason)
     fd_stop();
     mission.outcome=outcome;
     mission.reason=reason;
+    if (mission.stage==FD_RECOVER && mission.mouth_reverse.cause)
+        fd_log_mouth_reverse(FD_MOUTH_INTERRUPTED,NULL);
     fd_record(FIRST_LOG_END,fd_public_stage(mission.stage));
     hui_ku_cancel_embedded();
     hui_log_end();
@@ -353,19 +380,21 @@ static void fd_upper(void)
     }
 }
 
-static VisionKind fd_mouth(const VisionObservation *o)
+static FdMouth fd_mouth(const VisionObservation *o)
 {
-    VisionKind kind=VISION_NONE;
+    FdMouth mouth={VISION_NONE,0,0};
     unsigned i;
     for (i=0;i<o->count;++i) {
         const VisionObject *v=&o->objects[i];
+        VisionKind kind;
         if (!v->in_roi || (v->kind>=VISION_RED_CASUALTY_ZONE && v->kind<=VISION_BLUE_MATERIAL_ZONE)) continue;
-        if (v->kind==VISION_BLUE) return VISION_BLUE;
-        if (kind==VISION_NONE && v->kind>=VISION_GREEN && v->kind<=VISION_ORANGE &&
-            !v->in_safety_zone) kind=v->kind;
-        else kind=VISION_UNKNOWN;
+        kind=v->kind>=VISION_GREEN && v->kind<=VISION_BLUE?v->kind:VISION_UNKNOWN;
+        ++mouth.count;
+        mouth.kinds|=(uint16_t)(1U<<kind);
+        if (kind==VISION_BLUE) mouth.kind=VISION_BLUE;
+        else if (mouth.kind!=VISION_BLUE) mouth.kind=mouth.count==1?kind:VISION_UNKNOWN;
     }
-    return kind;
+    return mouth;
 }
 
 static void fd_save_lower(FdLowerSample *sample,const VisionObservation *o,VisionKind kind)
@@ -391,6 +420,8 @@ static void fd_save_lower(FdLowerSample *sample,const VisionObservation *o,Visio
 static uint8_t fd_lower_vote(const FdLowerSample *sample,uint32_t now)
 {
     if (now-sample->observed_ms>FD_LOWER_AGE_MS ||
+        (mission.grip_pending &&
+         (int32_t)(sample->observed_ms-(mission.grip_started+FD_GRIP_WAIT_MS))<=0) ||
         (mission.recovery==FD_RECOVERY_RECHECK &&
          (int32_t)(sample->observed_ms-mission.recheck_since)<=0)) return FD_LOWER_NO_VOTE;
     if (sample->kind==VISION_NONE) {
@@ -421,7 +452,7 @@ static void fd_log_lower(void)
     uint8_t data[20U+FD_VOTES*(12U+5U*VISION_MAX_OBJECTS)],*p=data;
     /* Blue clears the voting window. Preserve that observation for diagnosis. */
     if (!count && mission.lower_ready && mission.blocked_blue) {
-        fd_save_lower(&latest,o,fd_mouth(o));
+        fd_save_lower(&latest,o,fd_mouth(o).kind);
         samples=&latest; count=1; in_window=0;
     }
     header.count=count;
@@ -453,7 +484,7 @@ void first_delivery_observe_lower(void)
     if (!mission.lower_ready) {
         mission.lower_count=mission.lower_clear=0;
     } else if (!mission.lower_seen || mission.lower_frame!=o->frame_id) {
-        VisionKind kind=fd_mouth(o);
+        VisionKind kind=fd_mouth(o).kind;
         mission.lower_seen=1;
         mission.lower_frame=o->frame_id;
         if (kind==VISION_BLUE) {
@@ -555,10 +586,10 @@ static uint8_t fd_block_in_segment(FdPoint a,FdPoint b,uint8_t loaded,const FdPo
     return 1;
 }
 
-static uint8_t fd_bay_in_segment(FdPoint a,FdPoint b,float mx,float my)
+static uint8_t fd_bay_in_segment(FdPoint a,FdPoint b)
 {
-    return fd_box(a,b,150-FD_BAY_HALF_WIDTH-mx,150+FD_BAY_HALF_WIDTH+mx,0,FD_BAY_DEPTH+my) ||
-           fd_box(a,b,150-FD_BAY_HALF_WIDTH-mx,150+FD_BAY_HALF_WIDTH+mx,300-FD_BAY_DEPTH-my,300);
+    return fd_box(a,b,150-FD_BAY_HALF_WIDTH,150+FD_BAY_HALF_WIDTH,0,FD_BAY_DEPTH) ||
+           fd_box(a,b,150-FD_BAY_HALF_WIDTH,150+FD_BAY_HALF_WIDTH,300-FD_BAY_DEPTH,300);
 }
 
 static uint8_t fd_leg_with_margin(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turning,
@@ -574,7 +605,7 @@ static uint8_t fd_leg_with_margin(FdPoint a,FdPoint b,uint8_t loaded,float yaw,u
     }
     if (fminf(a.x,b.x)<mx || fmaxf(a.x,b.x)>300-mx || fminf(a.y,b.y)<my || fmaxf(a.y,b.y)>300-my)
         return 0;
-    if (fd_bay_in_segment(a,b,mx,my)) return 0;
+    if (fd_bay_in_segment(a,b)) return 0;
     return !mission.unknown_blue && !fd_block_in_segment(a,b,loaded,target);
 }
 
@@ -675,7 +706,9 @@ static FdTarget fd_live_target(void)
         track=field_map.aligned && field_map.frame==o->frame_id && i<field_map.count &&
               field_map.points[i].present?field_map.points[i].track_id:0;
         if (fd_pickup_failed(p,track)) continue;
-        if (mission.trip>1 && !mission.pickup_locked) {
+        if (mission.recovery==FD_RECOVERY_FIND) {
+            if (fd_dist(p,mission.selected)>FD_APPROACH_MATCH_CM) continue;
+        } else if (mission.trip>1 && !mission.pickup_locked) {
             FdRoute path=fd_route(fd_car(),p,0,&p,0);
             if (!path.mode) continue;
         } else if (mission.stage==FD_CHASE && mission.target_lock.track && track) {
@@ -924,10 +957,33 @@ static void fd_begin_chase(FdTarget green)
 
 static uint8_t fd_enter_pickup(void)
 {
-    if (!task_info.inside_frames || mission.chase_progress<FD_PICKUP_FORWARD_CM)
-        return 0;
+    if (!task_info.inside_frames || mission.chase_progress<FD_PICKUP_FORWARD_CM) return 0;
     fd_state(FD_LOAD,FD_VERIFY_LOAD);
     return 1;
+}
+
+static void fd_reacquire_sweep(FdPoint here)
+{
+    static const float headings[]={-45*FD_RAD,45*FD_RAD,0};
+    static const int8_t direction[]={-1,1,-1};
+    static const uint8_t reasons[]={FD_REACQUIRE_LEFT,FD_REACQUIRE_RIGHT,FD_REACQUIRE_CENTRE};
+    uint8_t turn=mission.reacquire_turn;
+    float yaw=fd_wrap(angle_imu-mission.search_yaw);
+    if (mission.now-mission.entered>=FD_WAIT) {
+        fd_search(FD_PICKUP_REACQUIRE);
+        return;
+    }
+    if ((headings[turn]-yaw)*direction[turn]<=0) {
+        if (++turn==sizeof(headings)/sizeof(headings[0])) {
+            fd_search(FD_PICKUP_REACQUIRE);
+            return;
+        }
+        mission.reacquire_turn=turn;
+    }
+    fd_state(FD_CHASE,reasons[turn]);
+    if (fd_leg(here,here,0,field_map.robot.yaw,1,NULL))
+        fd_drive(0,0,direction[turn]*FD_REACQUIRE_TURN_DPS);
+    else fd_stop();
 }
 
 static void fd_chase(FdTarget green)
@@ -938,6 +994,11 @@ static void fd_chase(FdTarget green)
         mission.chase_progress+=fd_dist(mission.chase_from,mission.selected)-fd_dist(here,mission.selected);
     mission.chase_forward=0;
     if (green.object) {
+        if (mission.recovery==FD_RECOVERY_FIND) {
+            mission.recovery=FD_RECOVERY_IDLE;
+            mission.pickup_locked=0;
+            fd_begin_chase(green);
+        }
         mission.selected=green.world; mission.origin=2;
         mission.vision_bearing=green.object->angle;
         if (mission.trip>1 && !mission.pickup_locked)
@@ -949,7 +1010,7 @@ static void fd_chase(FdTarget green)
         /* Direct KEY1 pursuit has no map clearance check. Only a located
          * obstacle in the target corridor hands control to the planner. */
         if (fd_block_in_segment(here,mission.selected,0,&mission.selected) ||
-            fd_bay_in_segment(here,mission.selected,0,0)) {
+            fd_bay_in_segment(here,mission.selected)) {
             FdRoute path=fd_motion_route(mission.selected,0,&mission.selected,FD_BRAKE);
             if (path.mode==FD_NO_PATH) {
                 if (mission.trip>1 && task_info.outside_frames)
@@ -969,9 +1030,14 @@ static void fd_chase(FdTarget green)
     }
     if (!green.object) {
         if (was_forward && fd_enter_pickup()) return;
+        if (mission.trip>1 && mission.recovery==FD_RECOVERY_FIND) {
+            fd_reacquire_sweep(here);
+            return;
+        }
         fd_stop();
         if (!mission.waiting) { mission.waiting=1; mission.wait_since=mission.now; }
-        fd_state(FD_CHASE,mission.upper_ready?FD_NO_TARGET:FD_UPPER_WAIT);
+        fd_state(FD_CHASE,mission.recovery==FD_RECOVERY_FIND?FD_PICKUP_REACQUIRE:
+                 (mission.upper_ready?FD_NO_TARGET:FD_UPPER_WAIT));
         if (mission.now-mission.wait_since>=FD_WAIT) fd_search(mission.reason);
         return;
     }
@@ -1069,7 +1135,7 @@ static uint8_t fd_chase_clear_mouth(FdPoint here)
         return 1;
     }
     {
-        const VisionKind kind=fd_mouth(&vision.lower);
+        const VisionKind kind=fd_mouth(&vision.lower).kind;
         if ((kind!=VISION_NONE && kind!=mission.target_kind) ||
             !fd_route(here,mission.selected,0,&mission.selected,FD_BRAKE).mode) {
             fd_reselect_after_mouth();
@@ -1180,7 +1246,7 @@ static void fd_release(float insert_distance)
     fd_stop();
     /* Account for docking travel in the field pose before starting the retreat. */
     field_map_translate(correction.x,correction.y);
-    task_set_claw(50);
+    task_set_claw(FD_EMPTY_CLAW_DEG);
     mission.loaded=0;
     task_info.held_kind=VISION_NONE;
     mission.release_state=1;
@@ -1293,23 +1359,232 @@ static void fd_turn_home(void)
     }
 }
 
-static uint8_t fd_reverse_leg(float cm,uint8_t protect_blue)
+static float fd_reverse_distance(FdPoint here)
+{
+    return -fd_body(here,mission.retreat_origin,mission.retreat_yaw).y;
+}
+
+static uint8_t fd_reverse_leg(float cm,uint8_t protected_reason)
 {
     FdPoint here=fd_car(),next;
-    if (-fd_body(here,mission.retreat_origin,mission.retreat_yaw).y>=cm) return 1;
+    if (fd_reverse_distance(here)>=cm) return 1;
     next=fd_at(mission.retreat_origin,mission.retreat_yaw,0,-cm);
-    if (protect_blue) {
+    if (protected_reason) {
         mission.block_found=fd_blue_progress(here,next)!=FLT_MAX;
         if (mission.block_found || mission.unknown_blue) {
             fd_wait(FD_BLUE_PATH);
             return 0;
         }
         mission.waiting=0;
-        fd_state(FD_ALIGN,FD_RECOVER_REVERSE);
+        fd_state(mission.stage,protected_reason);
     }
     fd_plan(FD_NEXT_POINT,next,next);
     fd_drive(-FD_RETREAT_SPEED_CM_S,0,0);
     return 0;
+}
+
+static void fd_start_recovery(uint8_t reason)
+{
+    if (mission.dock_active) {
+        hui_ku_cancel_embedded();
+        mission.dock_active=0;
+    }
+    fd_state(FD_RECOVER,reason);
+    fd_plan(FD_NEXT_NONE,mission.selected,mission.selected);
+}
+
+static void fd_resume_chase(uint8_t reason)
+{
+    fd_state(FD_CHASE,reason);
+    mission.recovery=FD_RECOVERY_FIND;
+    mission.pickup_locked=1;
+    mission.chase_progress=0;
+    mission.reacquire_turn=0;
+    mission.search_yaw=angle_imu;
+    fd_plan(FD_NEXT_NONE,mission.selected,mission.selected);
+}
+
+static void fd_begin_reverse_leg(void)
+{
+    mission.retreat_origin=fd_car();
+    mission.retreat_yaw=field_map.robot.yaw;
+    mission.recovery=FD_RECOVERY_BACK;
+}
+
+static void fd_log_mouth_reverse(uint8_t event,const FdMouth *mouth)
+{
+    const uint8_t measuring=mission.recovery==FD_RECOVERY_BACK ||
+                            mission.recovery==FD_RECOVERY_SETTLE ||
+                            mission.recovery==FD_RECOVERY_RECHECK;
+    struct {
+        uint32_t frame;
+        float distance_cm;
+        uint16_t trip,segment,kinds;
+        uint8_t cause,event,target_kind,count;
+        uint16_t reserved;
+    } row={
+        mouth?vision.lower.frame_id:0,
+        measuring?fmaxf(0,fd_reverse_distance(fd_car())):0,
+        mission.trip,mission.mouth_reverse.segment,mouth?mouth->kinds:0,
+        mission.mouth_reverse.cause,event,mission.target_kind,mouth?mouth->count:0,0
+    };
+    hui_log_record(FIRST_LOG_MOUTH_REVERSE,mission.now,&row,sizeof(row));
+}
+
+static uint8_t fd_mouth_leg_stopped(void)
+{
+    static const Encoder_t *const wheels[]={&encoder1,&encoder2,&encoder3,&encoder4};
+    const float limit=FD_MOUTH_STOP_CM_S*ODOM_ENCODER_COUNTS_PER_REV/(3.14159265358979323846f*wheel_diameter);
+    unsigned i;
+    for (i=0;i<sizeof(wheels)/sizeof(wheels[0]);++i) {
+        if (wheels[i]->last_tick==mission.mouth_reverse.stop_encoder_tick ||
+            fabsf((float)wheels[i]->speed)>limit) return 0;
+    }
+    return 1;
+}
+
+static void fd_recover_wrong_mouth(void)
+{
+    const VisionObservation *o=&vision.lower;
+    if (mission.recovery==FD_RECOVERY_OPEN &&
+        HAL_GetTick()-mission.mouth_reverse.opened_at<FD_GRIP_WAIT_MS) return;
+    if (mission.recovery==FD_RECOVERY_SETTLE) {
+        fd_stop();
+        mission.waiting=0;
+        fd_state(FD_RECOVER,FD_CLEAR_MOUTH_WAIT);
+        if (fd_mouth_leg_stopped()) {
+            mission.recovery=FD_RECOVERY_RECHECK;
+            mission.recheck_since=HAL_GetTick();
+            mission.mouth_reverse.stop_frame=o->frame_id;
+            task_info.inside_frames=task_info.outside_frames=0;
+            fd_log_mouth_reverse(FD_MOUTH_LEG_STOP,NULL);
+        }
+        return;
+    }
+    if (mission.recovery==FD_RECOVERY_RECHECK) {
+        FdMouth mouth;
+        if (!mission.lower_ready || o->frame_id==mission.mouth_reverse.stop_frame ||
+            (int32_t)(o->updated_ms-o->age_ms-mission.recheck_since)<=0) {
+            fd_stop();
+            mission.waiting=0;
+            fd_state(FD_RECOVER,FD_CLEAR_MOUTH_WAIT);
+            return;
+        }
+        mouth=fd_mouth(o);
+        fd_log_mouth_reverse(FD_MOUTH_REVIEW,&mouth);
+        if (!mouth.count) {
+            /* Discard the votes from before the last stop. */
+            mission.lower_count=1;
+            fd_save_lower(&mission.lower_samples[0],o,mouth.kind);
+            task_info.inside_frames=0;
+            task_info.outside_frames=1;
+            fd_resume_chase(FD_CLEAR_MOUTH_DONE);
+            return;
+        }
+        ++mission.mouth_reverse.segment;
+        mission.recovery=FD_RECOVERY_IDLE;
+    }
+    if (mission.recovery!=FD_RECOVERY_BACK) {
+        fd_begin_reverse_leg();
+        fd_log_mouth_reverse(FD_MOUTH_LEG_START,NULL);
+    }
+    if (!fd_reverse_leg(FD_RECOVERY_CM,FD_CLEAR_MOUTH_BACK)) return;
+    fd_stop();
+    mission.recovery=FD_RECOVERY_SETTLE;
+    mission.mouth_reverse.stop_encoder_tick=encoder1.last_tick;
+    task_info.inside_frames=task_info.outside_frames=0;
+    fd_state(FD_RECOVER,FD_CLEAR_MOUTH_WAIT);
+}
+
+static uint8_t fd_start_wrong_mouth_recovery(void)
+{
+    FdMouth mouth;
+    uint8_t cause,was_closed;
+    if (!mission.lower_ready || mission.loaded || !mission.origin ||
+        mission.target_kind<VISION_GREEN || mission.target_kind>VISION_ORANGE ||
+        mission.stage<FD_SELECT || mission.stage>FD_ABANDON) return 0;
+    mouth=fd_mouth(&vision.lower);
+    if (mouth.kind==VISION_BLUE) return 0;
+    if (mouth.count>1) cause=FD_MOUTH_MULTIPLE;
+    else if (mouth.kind>=VISION_GREEN && mouth.kind<=VISION_ORANGE &&
+             mouth.kind!=mission.target_kind) cause=FD_MOUTH_WRONG_COLOR;
+    else return 0;
+
+    was_closed=servo_angle!=FD_EMPTY_CLAW_DEG;
+    fd_start_recovery(cause);
+    task_set_claw(FD_EMPTY_CLAW_DEG);
+    mission.grip_pending=0;
+    mission.mouth_reverse.cause=cause;
+    mission.mouth_reverse.segment=1;
+    if (was_closed) {
+        mission.recovery=FD_RECOVERY_OPEN;
+        mission.mouth_reverse.opened_at=HAL_GetTick();
+    }
+    fd_log_mouth_reverse(FD_MOUTH_ENTER,&mouth);
+    fd_recover_wrong_mouth();
+    return 1;
+}
+
+static void fd_recover(void)
+{
+    const uint8_t reason=mission.loaded?FD_RECOVER_REVERSE:FD_PICKUP_REVERSE;
+    if (mission.recovery==FD_RECOVERY_IDLE) fd_begin_reverse_leg();
+    if (mission.recovery==FD_RECOVERY_BACK) {
+        if (!fd_reverse_leg(FD_RECOVERY_CM,reason)) return;
+        fd_stop();
+        if (!mission.loaded) {
+            fd_resume_chase(FD_PICKUP_REACQUIRE);
+        } else {
+            mission.recovery=FD_RECOVERY_RECHECK;
+            mission.recheck_since=mission.now;
+            task_info.inside_frames=task_info.outside_frames=0;
+            fd_plan(FD_NEXT_NONE,mission.selected,mission.selected);
+            fd_state(FD_RECOVER,FD_RECOVER_LOOK);
+        }
+        return;
+    }
+    if (task_info.inside_frames) {
+        fd_start_home(FD_RECOVER_RESUME);
+    } else if (task_info.outside_frames) {
+        mission.loaded=0;
+        task_info.held_kind=VISION_NONE;
+        task_set_claw(FD_EMPTY_CLAW_DEG);
+        mission.selected=fd_at(mission.retreat_origin,mission.retreat_yaw,0,FD_LOAD_NOSE);
+        fd_resume_chase(FD_RECOVER_EMPTY);
+    } else {
+        fd_state(FD_RECOVER,FD_RECOVER_LOOK);
+    }
+}
+
+static void fd_close_claw(void)
+{
+    task_set_claw(FD_LOADED_CLAW_DEG);
+    mission.grip_started=HAL_GetTick();
+    fd_state(FD_LOAD,FD_GRIP_CLOSING);
+    mission.grip_pending=1;
+}
+
+static void fd_finish_grip(void)
+{
+    if (mission.now-mission.grip_started<FD_GRIP_WAIT_MS) {
+        fd_state(FD_LOAD,FD_GRIP_CLOSING);
+        return;
+    }
+    if (task_info.inside_frames) {
+        field_map_forget_material(mission.target_kind,mission.target_lock.track,
+                                  mission.selected.x,mission.selected.y,mission.now);
+        mission.grip_pending=0;
+        mission.loaded=1;
+        task_info.held_kind=mission.target_kind;
+        fd_start_home(FD_ONE_OBJECT);
+    } else if (task_info.outside_frames>=FD_GRIP_EMPTY_VOTES) {
+        fd_start_recovery(FD_GRIP_RECHECK_EMPTY);
+        mission.grip_pending=0;
+        task_set_claw(FD_EMPTY_CLAW_DEG);
+        fd_recover();
+    } else {
+        fd_wait(FD_GRIP_RECHECK);
+    }
 }
 
 static void fd_retreat(void)
@@ -1319,43 +1594,6 @@ static void fd_retreat(void)
         fd_turn_home();
     }
 }
-
-#if defined(FD_ENABLE_RETURN_RECHECK)
-static uint8_t fd_recover_load(void)
-{
-    if (mission.recovery==FD_RECOVERY_IDLE) {
-        if (task_info.inside_frames || !task_info.outside_frames) return 0;
-        mission.recovery=FD_RECOVERY_BACK;
-        mission.retreat_origin=fd_car();
-        mission.retreat_yaw=field_map.robot.yaw;
-        mission.waiting=0;
-        hui_ku_cancel_embedded();
-        mission.dock_active=0;
-    }
-    if (mission.recovery==FD_RECOVERY_BACK) {
-        if (fd_reverse_leg(FD_RECOVERY_CM,1)) {
-            fd_stop();
-            mission.recovery=FD_RECOVERY_RECHECK;
-            mission.recheck_since=mission.now;
-            task_info.inside_frames=task_info.outside_frames=0;
-            fd_state(FD_ALIGN,FD_RECOVER_LOOK);
-        }
-        return 1;
-    }
-    if (task_info.inside_frames) {
-        mission.recovery=FD_RECOVERY_IDLE;
-        fd_start_home(FD_RECOVER_RESUME);
-    } else if (task_info.outside_frames) {
-        mission.recovery=FD_RECOVERY_IDLE;
-        mission.loaded=0;
-        mission.pickup_locked=0;
-        task_set_claw(50);
-        if (mission.trip==1) fd_search(FD_RECOVER_EMPTY);
-        else fd_state(FD_SELECT,FD_RECOVER_EMPTY);
-    } else fd_state(FD_ALIGN,FD_RECOVER_LOOK);
-    return 1;
-}
-#endif
 
 static void fd_search_round(FdPoint here)
 {
@@ -1400,6 +1638,11 @@ static void fd_run(void)
     if (mission.stage==FD_RETREAT) { fd_retreat(); return; }
     if (mission.stage==FD_TURN) { fd_turn_home(); return; }
     if (mission.blocked_blue) { fd_wait(FD_BLUE_MOUTH); return; }
+    if (mission.stage==FD_RECOVER && mission.mouth_reverse.cause) {
+        fd_recover_wrong_mouth();
+        return;
+    }
+    if (fd_start_wrong_mouth_recovery()) return;
     here=fd_car();
     if (mission.stage==FD_INSERT) {
         insert_distance=fd_body(here,mission.insert_origin,mission.insert_yaw).y;
@@ -1407,6 +1650,14 @@ static void fd_run(void)
     }
     if (!mission.loaded && !mission.grip_pending && !mission.lower_ready) {
         fd_wait(FD_LOWER_WAIT); return;
+    }
+    if (mission.stage==FD_RECOVER) { fd_recover(); return; }
+    if ((mission.stage==FD_CHASE || (mission.stage==FD_LOAD && !mission.grip_pending)) &&
+        mission.recovery==FD_RECOVERY_IDLE && mission.pickup_locked && mission.upper_ready &&
+        !task_info.inside_frames && !fd_live_target().object) {
+        fd_start_recovery(FD_PICKUP_REVERSE);
+        fd_recover();
+        return;
     }
     if (mission.trip>1 && mission.stage==FD_CHASE && fd_chase_clear_mouth(here)) return;
     if (!mission.loaded && mission.stage!=FD_LOAD &&
@@ -1441,20 +1692,9 @@ static void fd_run(void)
         break;
     case FD_LOAD:
         if (mission.grip_pending) {
-            if (mission.now-mission.grip_started<FD_GRIP_WAIT_MS) {
-                fd_state(FD_LOAD,FD_GRIP_CLOSING);
-                break;
-            }
-            field_map_forget_material(mission.target_kind,mission.target_lock.track,
-                                      mission.selected.x,mission.selected.y,mission.now);
-            mission.grip_pending=0;
-            mission.loaded=1; task_info.held_kind=mission.target_kind;
-            fd_start_home(FD_ONE_OBJECT);
+            fd_finish_grip();
         } else if (task_info.inside_frames) {
-            task_set_claw(130);
-            mission.grip_started=HAL_GetTick();
-            mission.grip_pending=1;
-            fd_state(FD_LOAD,FD_GRIP_CLOSING);
+            fd_close_claw();
         } else if (mission.now-mission.entered>=FD_WAIT) {
             if (mission.failed_pickup_count<FD_OMIT)
                 mission.failed_pickups[mission.failed_pickup_count++]=mission.target_lock;
@@ -1463,7 +1703,9 @@ static void fd_run(void)
         }
         break;
     case FD_ABANDON:
-        if (mission.trip>1 && !task_info.outside_frames) {
+        if (mission.trip>1 && task_info.inside_frames) {
+            fd_close_claw();
+        } else if (mission.trip>1 && !task_info.outside_frames) {
             fd_wait(FD_UNCERTAIN_LOAD);
         } else {
             fd_omit_current();
@@ -1471,10 +1713,10 @@ static void fd_run(void)
         }
         break;
     case FD_ALIGN:
-#if defined(FD_ENABLE_RETURN_RECHECK)
-        if (fd_recover_load()) break;
-#endif
-        fd_align();
+        if (task_info.outside_frames && !task_info.inside_frames) {
+            fd_start_recovery(FD_RECOVER_REVERSE);
+            fd_recover();
+        } else fd_align();
         break;
     case FD_INSERT: fd_insert(insert_distance); break;
     case FD_SEARCH: fd_search_round(here); break;
