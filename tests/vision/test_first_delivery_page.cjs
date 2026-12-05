@@ -159,6 +159,23 @@ console.log('PASS: firmware A/B/C/D weights and 112 left/right/return events dec
   }
   console.log('PASS: D exports zero score, rejection reasons, movement and renewed pursuit; A scores without an upper source');
 }
+for(const [label,reason] of [['ORANGE_RECHECK_OK',130],['ORANGE_RECHECK_EMPTY',131],['ORANGE_RECHECK_TIMEOUT',132]]){
+  const events=taggedRun(fixtures,label).trimEnd().split('\n').map(JSON.parse);
+  const backup=events.find(r=>r.type==='LOWER_DIAG'&&r.reason===128);
+  assert(backup?.frames.some(frame=>frame.vote_name==='橙块在爪区外，待复验'));
+  assert(events.some(r=>r.first_delivery&&r.stage===111&&r.reason===129));
+  assert(events.some(r=>r.first_delivery&&r.stage===(reason===130?206:203)&&r.reason===reason));
+}
+{
+  const events=taggedRun(fixtures,'DENSE_ROUTE').trimEnd().split('\n').map(JSON.parse);
+  const choices=events.filter(r=>r.type==='BLOCK_OPTIONS');
+  assert.equal(choices.length,1);
+  assert.equal(choices[0].option,1);
+  assert.equal(choices[0].weights[0],0);
+  assert.equal(choices[0].at_mouth,false);
+  assert(!events.some(r=>r.first_delivery&&r.trip===2&&r.target_kind===3));
+}
+console.log('PASS: orange ROI ambiguity and closed reverse decode; a viable crowded route keeps its detour');
 if(process.argv[3])fs.writeFileSync(process.argv[3],jsonl,'utf8');
 console.log('PASS: KEY3 binary -> version-4 JSONL, release action and 35 cm plan, KEY4 interrupts reversing');
 

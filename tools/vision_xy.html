@@ -147,7 +147,10 @@ const VisionXY = (() => {
     118:'回正后用新上摄帧复看',119:'放弃受阻目标，重新选物',120:'去程未达到 135°，按实测航向回正',
     121:'驶向新的观察位',122:'到达观察位，开始扫描',123:'清口摆转已回正，等待停稳',
     124:'停稳后用新下视帧验空',125:'摆转后仍有物块，张爪停车',
-    126:'摆转后确认空口，接回原流程',127:'清口摆转未回正，停车'});
+     126:'摆转后确认空口，接回原流程',127:'清口摆转未回正，停车',
+     128:'橙块入爪标志不稳，保持闭爪后退 15 cm',129:'退满 15 cm，停稳后用新下视复验橙块',
+     130:'复验确认单橙，保持夹持并回库',131:'复验确认空口，松爪重新追物',
+     132:'橙块复验超时，松爪重新追物',133:'路线受阻，等下一张上视确认'});
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
     '绕行段被挡','接近挡路块无路','上摄未就绪','该方向已试过','无其他合格候选',
@@ -344,7 +347,7 @@ const VisionXY = (() => {
   }
   const key3LowerKind=kind=>['空口','绿块','黑块','橙块','蓝块'][kind]??kinds[kind]??'未知或混合';
   function readKey3Lower(r){
-    const statuses=['ok','empty','stale','fault','overflow'],votes=['未计票','目标匹配','空口'];
+    const statuses=['ok','empty','stale','fault','overflow'],votes=['未计票','目标匹配','空口','橙块在爪区外，待复验'];
     const latest={frame_id:r.u32(),age_ms:r.u32()};
     const row={type:'LOWER_DIAG',latest,trip:r.u16(),stage:r.u8(),reason:r.u8(),target_kind:r.u8(),
       match_count:r.u8(),empty_count:r.u8(),frames:[]};
