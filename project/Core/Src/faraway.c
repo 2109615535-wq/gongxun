@@ -9,6 +9,7 @@
 #include "motor.h"
 #include "decode_move.h"
 #include "field_map.h"
+#include "first_delivery.h"
 #include "hui_ku.h"
 #include "imu.h"
 #include <math.h>
@@ -306,6 +307,8 @@ static bool sync_active, sync_started, sync_requested, sector_view;
 #define HUI_LOG_END_BYTES (HUI_LOG_HEADER + UINT8_MAX)
 #define HUI_CHUNK_HEADER 17U
 #define HUI_CHUNK_TARGET 365U
+#define HUI_QUIET_TIMEOUT_MS 3500U
+#define HUI_CHASE_SAMPLE_MS 500U
 /* Optional traffic during driving aims for 1500 B/s total, counting all packets.
  * After KEY4 the normal 2000 B/s UART budget governs recovery. */
 #define HUI_MOVING_CREDIT_MAX 300000L
@@ -325,12 +328,20 @@ static uint8_t hui_log_ccm[HUI_LOG_CCM_BYTES];
 static uint32_t hui_groups[HUI_LOG_GROUP_COUNT];
 static struct {
     uint32_t boot, session, seq, dropped, start_tick, end_tick, read_seq;
-    uint32_t used, sram_used;
+    uint32_t used, sram_used, quiet_tick, chase_tick;
     int32_t moving_credit;
     uint16_t records;
-    uint8_t schema;
-    bool active, sealed, meta_pending, read_pending;
+    uint8_t schema, chase_step;
+    bool active, sealed, meta_pending, read_pending, quiet;
 } hui_log;
+
+typedef struct {
+    float target_turn;
+    int16_t target_forward, wheel_target[4], wheel_measured[4];
+    uint16_t pwm[4];
+    uint8_t stage, drive;
+} ChaseDriveLog;
+typedef char ChaseDriveLogSize[(sizeof(ChaseDriveLog) == 32U) ? 1 : -1];
 
 #define HEADING_BANK_SIZE 640U
 #define HEADING_CAPACITY (2U * HEADING_BANK_SIZE)
@@ -470,7 +481,8 @@ uint8_t hui_log_begin(uint32_t tick)
     hui_log.start_tick = tick;
     hui_log.end_tick = 0;
     hui_log.schema = HUI_SCHEMA_VERSION;
-    hui_log.sealed = hui_log.read_pending = false;
+    hui_log.chase_step = 0;
+    hui_log.sealed = hui_log.read_pending = hui_log.quiet = false;
     hui_log.active = hui_log.meta_pending = true;
     return 1;
 }
@@ -535,6 +547,41 @@ void hui_log_end(void)
     if (!hui_log.active) return;
     hui_log.active = false;
     hui_log.meta_pending = true;
+}
+
+static int16_t chase_speed_tenths(float value)
+{
+    return (int16_t)lroundf(fminf(INT16_MAX, fmaxf(INT16_MIN, value * 10.0f)));
+}
+
+void faraway_chase_drive_observe(void)
+{
+    ChaseDriveLog row;
+    uint32_t now;
+    unsigned i;
+    const Encoder_t *wheels[4] = {&encoder1, &encoder2, &encoder3, &encoder4};
+    const float cm_per_count = wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    const float target_scale = (float)ENCODER_SPEED_AT_PWM1000 * .001f * cm_per_count;
+
+    if (!hui_log.active || hui_log.schema != 3U || (step != FD_CHASE && step != FD_CHASE + 100U)) {
+        hui_log.chase_step = 0;
+        return;
+    }
+    now = HAL_GetTick();
+    if (hui_log.chase_step == step && now - hui_log.chase_tick < HUI_CHASE_SAMPLE_MS) return;
+    hui_log.chase_step = step;
+    hui_log.chase_tick = now;
+    row.stage = step;
+    row.drive = Motor_DriveEnabled();
+    row.target_turn = body_motion.target_turn;
+    row.target_forward = chase_speed_tenths(body_motion.target_forward);
+    Motor_GetWheelTargets(row.wheel_target);
+    Motor_GetWheelPwm(row.pwm);
+    for (i = 0; i < 4; ++i) {
+        row.wheel_target[i] = chase_speed_tenths(row.wheel_target[i] * target_scale);
+        row.wheel_measured[i] = chase_speed_tenths(wheels[i]->speed * cm_per_count);
+    }
+    hui_log_record(FIRST_LOG_CHASE_DRIVE, now, &row, sizeof(row));
 }
 
 volatile uint32_t g_faraway_rx_overflow_count;
@@ -931,6 +978,20 @@ static unsigned background_reserve(uint32_t now)
     return needed > earned + LIVE_RESERVE ? needed - earned : LIVE_RESERVE;
 }
 
+static bool wheels_stopped(void)
+{
+    const float cm_per_count = wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
+    return !(Motor_DriveEnabled() || fabsf(encoder1.speed * cm_per_count) > 2.0f ||
+             fabsf(encoder2.speed * cm_per_count) > 2.0f || fabsf(encoder3.speed * cm_per_count) > 2.0f ||
+             fabsf(encoder4.speed * cm_per_count) > 2.0f);
+}
+
+static bool hui_can_pause_telemetry(void)
+{
+    return hui_log.sealed && !hui_log.active && !heading_log.active &&
+           (!step || step == 51U || first_delivery_controls()) && wheels_stopped();
+}
+
 static bool send_hui_meta(uint32_t now)
 {
     U5_U32(&payload, hui_log.boot);
@@ -942,7 +1003,7 @@ static bool send_hui_meta(uint32_t now)
     U5_U16(&payload, hui_log.records);
     U5_U8(&payload, hui_log.active ? 1U : hui_log.sealed ? 2U : 0U);
     U5_U8(&payload, hui_log.schema ? hui_log.schema : HUI_SCHEMA_VERSION);
-    if (!send_payload(U5_KEY2_META, now, background_reserve(now), false)) return false;
+    if (!send_payload(U5_KEY2_META, now, hui_log.quiet ? 0U : background_reserve(now), false)) return false;
     hui_log.meta_pending = false;
     return true;
 }
@@ -973,10 +1034,7 @@ static bool send_heading_chunk(uint32_t now)
 {
     uint16_t index, end;
     unsigned wheel;
-    const float cm_per_count = wheel_diameter * 3.1415926f / (float)ODOM_ENCODER_COUNTS_PER_REV;
-    if (Motor_DriveEnabled() || fabsf(encoder1.speed * cm_per_count)>2.0f ||
-        fabsf(encoder2.speed * cm_per_count)>2.0f || fabsf(encoder3.speed * cm_per_count)>2.0f ||
-        fabsf(encoder4.speed * cm_per_count)>2.0f) return false;
+    if (!wheels_stopped()) return false;
     end = heading_log.read_index + HEADING_CHUNK_SIZE;
     if (end > heading_log.count) end = heading_log.count;
     U5_U32(&payload, heading_log.session);
@@ -1017,7 +1075,7 @@ static uint32_t hui_find_record(uint32_t seq)
 
 static bool send_hui_chunk(uint32_t now)
 {
-    unsigned reserve = background_reserve(now);
+    unsigned reserve = hui_log.quiet ? 0U : background_reserve(now);
     /* COBS framing and CRC add at most 15 bytes to these <=365B payloads. */
     unsigned overhead = reserve + 15U;
     int32_t available = (int32_t)tx_budget - (int32_t)overhead;
@@ -1150,7 +1208,7 @@ static void send_info(uint32_t now)
     U5_U32(&payload, field_map.epoch);
     U5_PutPose(&payload, &origin);
     U5_PutPose(&payload, &extrinsic);
-    U5_U16(&payload, 0x01EFU); /* Existing capabilities plus KEY3 first delivery (0x100). */
+    U5_U16(&payload, 0x03EFU); /* 0x200: pause live telemetry for sealed log reads. */
     U5_U32(&payload, boot_reset_flags);
     if (send_payload(U5_INFO, now, LIVE_RESERVE, false)) info_pending = false;
 }
@@ -1337,7 +1395,12 @@ void faraway_report(void)
     uint32_t now = HAL_GetTick();
     if (!opened) return;
     refill_budget(now);
-    if ((int32_t)(now - next_live) >= 0) {
+    if (hui_log.quiet && (now - hui_log.quiet_tick >= HUI_QUIET_TIMEOUT_MS ||
+                         !hui_can_pause_telemetry())) hui_log.quiet = false;
+    if (hui_log.quiet) {
+        next_live = next_camera = camera_deadline = now;
+        live_pending = false;
+    } else if ((int32_t)(now - next_live) >= 0) {
         const uint32_t slots = (now - next_live) / 100U + 1U;
         merged_snapshots += live_pending ? slots : slots - 1U;
         next_live += slots * 100U;
@@ -1356,6 +1419,11 @@ void faraway_report(void)
     payload.length = 0;
     if (ack_count) { (void)send_ack(); return; }
     if (event_count) { (void)send_event(); return; }
+    if (hui_log.quiet) {
+        if (hui_log.meta_pending && send_hui_meta(now)) return;
+        if (hui_log.read_pending) (void)send_hui_chunk(now);
+        return;
+    }
     if (live_pending) { (void)send_live(now); return; }
     if (error_count && send_error()) return;
     payload.length = 0;
@@ -1457,7 +1525,7 @@ static void history_command(char *command)
     history_id = id;
     history_pending = true;
 }
-static void hui_read_command(char *command)
+static void hui_read_command(char *command, bool pause_telemetry)
 {
     uint32_t boot, session, first;
     char *separator = strchr(command, ',');
@@ -1477,6 +1545,10 @@ static void hui_read_command(char *command)
     }
     hui_log.read_seq = first;
     hui_log.read_pending = true;
+    if (pause_telemetry && first < hui_log.seq && hui_can_pause_telemetry()) {
+        hui_log.quiet = true;
+        hui_log.quiet_tick = HAL_GetTick();
+    }
 }
 
 static void heading_read_command(char *command)
@@ -1522,7 +1594,9 @@ static void faraway_command(char *command)
         hui_log.meta_pending = true;
         return;
     }
-    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U); return; }
+    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U, false); return; }
+    if (!strncmp(command, "KREADQ,", 7U)) { hui_read_command(command + 7U, true); return; }
+    if (!strcmp(command, "KRESUME")) { hui_log.quiet = false; return; }
     if (!strncmp(command,"HIST,",5)) { history_command(command); return; }
     if (strncmp(command,"C1,",3)) { command_error(U5_ERR_TASK_CONTROL); return; }
     star=command_checksum(command,&actual);

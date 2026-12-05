@@ -37,13 +37,16 @@ void faraway_process(void);
 void faraway_report(void);
 /* Record the final step/reason immediately after task or key dispatch. */
 void faraway_task_observe(void);
+/* Sample the KEY3 chase drive immediately after the motor control cycle. */
+void faraway_chase_drive_observe(void);
 /* KEY2 diagnostics are collected in main-loop context before any UART work.
  * Include START (kind 1) first and END (kind 7) before calling hui_log_end().
  * While active a repeated begin returns 0 and preserves the current run. */
 uint8_t hui_log_begin(uint32_t tick);
 uint8_t hui_log_begin_first(uint32_t tick);
 enum { FIRST_LOG_START = 8, FIRST_LOG_CHANGE, FIRST_LOG_END, FIRST_LOG_PLAN,
-       FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14, FIRST_LOG_MOUTH_REVERSE };
+       FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14, FIRST_LOG_MOUTH_REVERSE,
+       FIRST_LOG_BLOCK_OPTIONS=19, FIRST_LOG_SWING, FIRST_LOG_CHASE_DRIVE };
 uint8_t hui_log_active(void);
 void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size);
 void hui_log_end(void);

@@ -101,6 +101,12 @@ static void move_with_telemetry(void)
     faraway_task_observe();
 }
 
+static void motor_with_telemetry(void)
+{
+    motor_process();
+    faraway_chase_drive_observe();
+}
+
 static void key_with_telemetry(void)
 {
     Key_Update();
@@ -192,7 +198,7 @@ int main(void)
     MotorEnable3(0);
     MotorEnable4(0);
     scheduler_add_task(position_encoder, ODOM_PERIOD_MS, 2U);
-    scheduler_add_task(motor_process, 20U, 2U);
+    scheduler_add_task(motor_with_telemetry, 20U, 2U);
 
 
 

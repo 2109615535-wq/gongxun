@@ -1166,6 +1166,58 @@ static void buffer_full(void)
     collect_session("saturation", 311033, 0, 0);
 }
 
+static void sealed_log_quiet(void)
+{
+    WireFrame meta, chunk, live;
+    char request[64];
+
+    key_press(key4_Pin);
+    encoder1.speed = encoder2.speed = encoder3.speed = encoder4.speed = 0;
+    assert(hui_log_begin(tick));
+    hui_log_record(1, tick, NULL, 0);
+    key2_meta(&meta, 311034U);
+    snprintf(request, sizeof(request), "KREADQ,%lu,%lu,0\n",
+             (unsigned long)wire_u32(meta.payload), (unsigned long)wire_u32(meta.payload + 4));
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    assert(!hui_log.quiet);
+
+    hui_log_record(7, tick, NULL, 0);
+    hui_log_end();
+    encoder1.speed = ODOM_ENCODER_COUNTS_PER_REV;
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    assert(!hui_log.quiet);
+    encoder1.speed = 0;
+    step = 10;
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    assert(!hui_log.quiet);
+    step = 0;
+
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    assert(hui_log.quiet);
+    assert(!wire_find(wire, wire_size, U5_LIVE, &live));
+    key2_request("KRUN?\n", KEY2_META_WIRE, &meta);
+    assert(hui_log.quiet && !wire_find(wire, wire_size, U5_LIVE, &live));
+    key2_request("KRESUME\n", U5_LIVE, &live);
+    assert(!hui_log.quiet);
+
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    assert(hui_log.quiet);
+    Motor_SetDriveEnabled(1);
+    key2_request("KRUN?\n", U5_LIVE, &live);
+    assert(!hui_log.quiet);
+    Motor_SetDriveEnabled(0);
+
+    key2_request(request, KEY2_CHUNK_WIRE, &chunk);
+    tick = hui_log.quiet_tick + HUI_QUIET_TIMEOUT_MS - 1U;
+    faraway_report();
+    assert(hui_log.quiet);
+    ++tick;
+    faraway_report();
+    drain();
+    assert(!hui_log.quiet && wire_find(wire, wire_size, U5_LIVE, &live));
+    puts("PASS KEY2 sealed log priority: live paused only at idle, resumed by KRESUME, drive, or lease expiry");
+}
+
 int main(int argc, char **argv)
 {
     const int blue = return_zone->kind == VISION_BLUE_MATERIAL_ZONE;
@@ -1200,6 +1252,7 @@ int main(int argc, char **argv)
     puts("PASS KEY2 scan recovery: box without XY keeps scanning, fresh fixes yield 82/83/84, and camera wins at 360 degrees");
     scan_failure();
     terminal_yaw_protection();
+    sealed_log_quiet();
     if (argc > 1) {
         assert(argc == 2 && blue);
         terminal_log_replay(argv[1], 0);

@@ -59,8 +59,6 @@ function expectGripWait(steps,trip,gripStage,returnStage){
   assert(returning.relative_ms>recheck.relative_ms);
 }
 expectGripWait(rows,1,104,106);
-assert(rows.some(r=>r.type==='LOWER_DIAG'&&r.reason===10&&r.latest.blue_latched&&
-  r.frames.some(f=>!f.in_window&&f.objects.some(o=>o.kind===4&&o.in_roi))));
 const plans=rows.filter(row=>row.type==='PLAN');
 assert(plans.some(row=>row.stage===103&&row.next_kind===1));
 assert(plans.some(row=>row.stage===106&&row.next_kind===3&&
@@ -75,6 +73,92 @@ assert.match(rows.at(-1).final_result,/KEY4/);
 assert(!rows.some(row=>row.stage===201));
 assert.match(String.fromCharCode(...Buffer.from(V.command(9,'K',[3]))),/^C1,9,K,3\*/);
 assert.equal(V.taskName({step:106}),'回物资区对正');
+assert.equal(V.taskName({step:112}),'张爪原地摆转');
+{
+  const dump=taggedRun(fixtures,'CHASE_DRIVE');
+  const chase=dump.trimEnd().split('\n').map(JSON.parse).filter(row=>row.type==='CHASE_DRIVE');
+  assert.deepEqual(chase.map(row=>row.stage),[103,103,203]);
+  assert.deepEqual(chase.map(row=>row.drive_enabled),[true,false,true]);
+  assert.equal(chase[1].tick-chase[0].tick,500);
+  assert.equal(chase[0].target_forward_cm_s,50);
+  assert.equal(chase[0].target_turn_deg_s,-75.5);
+  assert(chase[0].wheels.every((wheel,i)=>wheel.motor===i+1&&wheel.target_cm_s>0));
+  assert.deepEqual(chase[0].wheels.map(w=>w.measured_cm_s),[18.8,-9.4,0,0]);
+  assert.deepEqual(chase[0].wheels.map(w=>w.pwm_percent),[8,10,20,40]);
+  assert(chase[1].wheels.every(w=>w.pwm_percent===0&&w.target_cm_s===0));
+  assert.equal(chase[2].target_turn_deg_s,25);
+  console.log('PASS: KEY3 103 and 203 decode drive, commands, four wheel targets, measured speeds and PWM into JSONL');
+}
+for(const [label,option] of [['BLOCK_A',0],['BLOCK_B',1],['SWING_TIE',2],
+                             ['SWING_RIGHT',2],['SWING_FAR',2],['BLOCK_D',3]]){
+  const output=taggedRun(fixtures,label);
+  const events=output.trimEnd().split('\n').map(JSON.parse);
+  const decision=events.find(e=>e.type==='BLOCK_OPTIONS'&&e.option===option);
+  assert(decision&&decision.seconds[option]>0&&decision.weights[option]>0,label);
+  assert.equal(decision.rejection_reasons,undefined,label);
+  assert.equal(decision.weights[option],Math.max(...decision.weights),label);
+  if(option===2){
+    const phases=events.filter(e=>e.type==='SWING');
+    assert.deepEqual(phases.map(e=>e.reason),[116,117,118]);
+    const right=label==='SWING_RIGHT';
+    assert(phases.every(e=>e.stage===112&&e.direction===(right?'右':'左')));
+    assert.equal(phases[0].left_count>phases[0].right_count,right);
+    assert(Math.abs(phases[1].relative_deg-(right?135:-135))<=2);
+    assert(Math.abs(phases[2].relative_deg)<=2);
+  }
+  if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),output,'utf8');
+}
+console.log('PASS: firmware A/B/C/D weights and 112 left/right/return events decode through the desktop JSONL exporter');
+{
+  const output=taggedRun(fixtures,'BLOCK_D_SEARCH');
+  const events=output.trimEnd().split('\n').map(JSON.parse);
+  const d=events.find(r=>r.type==='BLOCK_OPTIONS'&&r.option===3);
+  assert(d);
+  assert.deepEqual(d.weights,[0,0,0,0]);
+  assert.equal(d.option_name,'D 换观察位');
+  assert.deepEqual(d.rejection_reasons[0],['类别不计分']);
+  assert(d.rejection_reasons[1].includes('蓝块挡路'));
+  assert(d.rejection_reasons[2].includes('类别不计分'));
+  assert(d.rejection_reasons[3].includes('无其他合格候选'));
+  const sites=events.filter(r=>r.first_delivery && r.stage===210&&r.reason===122);
+  assert.equal(sites.length,2);
+  assert(Math.hypot(sites[0].x-d.x,sites[0].y-d.y)>16);
+  assert(Math.hypot(sites[1].x-sites[0].x,sites[1].y-sites[0].y)>16);
+  assert(events.some(r=>r.type==='PLAN'&&r.stage===210&&r.next_kind===2));
+  assert(events.some(r=>r.first_delivery&&r.stage===203&&r.target_kind===2&&r.tick>=sites[1].tick));
+  for(const label of ['FIELD_A_32323','FIELD_A_NO_UPPER','BLOCK_RIGHT_CONTINUOUS']){
+    const record=taggedRun(fixtures,label);
+    const rows=record.trimEnd().split('\n').map(JSON.parse);
+    const decision=rows.find(r=>r.type==='BLOCK_OPTIONS');
+    if(label==='BLOCK_RIGHT_CONTINUOUS') {
+      assert.equal(decision.option,1);
+      assert.equal(decision.block_kind,4);
+      assert.equal(rows.filter(r=>r.type==='BLOCK_OPTIONS'&&r.option===1).length,2);
+    }else{
+      assert(decision.at_mouth&&decision.target_kind===3&&decision.block_kind===1&&decision.weights[0]>0);
+      if(label==='FIELD_A_NO_UPPER'){
+        assert.equal(decision.option,0);
+        assert(rows.some(r=>r.first_delivery&&r.stage===204&&r.target_kind===1&&r.reason===113));
+      }
+    }
+    if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),record,'utf8');
+  }
+  if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-BLOCK_D_SEARCH.jsonl'),output,'utf8');
+  for(const label of ['TARGET_FRAME_GREEN','TARGET_FRAME_ORANGE']){
+    const samples=taggedRun(fixtures,label);
+    const options=samples.trimEnd().split('\n').map(JSON.parse).filter(r=>r.type==='BLOCK_OPTIONS');
+    assert.equal(options.length,1,label); // Only the extra physical neighbour calls the comparison.
+    assert.equal(options[0].block_kind,options[0].target_kind,label);
+    if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),samples,'utf8');
+  }
+  if(process.env.KEY3_PRE_FRAME_WIRE){
+    const old=taggedRun(fs.readFileSync(process.env.KEY3_PRE_FRAME_WIRE,'utf8'),'BLOCK_ZERO_REASONS');
+    const legacy=old.trimEnd().split('\n').map(JSON.parse).find(r=>r.type==='BLOCK_OPTIONS'&&r.option===4);
+    assert(legacy && legacy.rejection_masks===undefined && legacy.rejection_reasons===undefined);
+    console.log('PASS: previous all-zero BLOCK_OPTIONS record decodes without invented rejection reasons');
+  }
+  console.log('PASS: D exports zero score, rejection reasons, movement and renewed pursuit; A scores without an upper source');
+}
 if(process.argv[3])fs.writeFileSync(process.argv[3],jsonl,'utf8');
 console.log('PASS: KEY3 binary -> version-4 JSONL, release action and 35 cm plan, KEY4 interrupts reversing');
 
@@ -95,27 +179,70 @@ function taggedRun(input,label){
   assert.deepEqual(segments.map(row=>[row.segment,row.phase]),[
     [1,'enter'],[1,'segment_start'],[1,'segment_stop'],[1,'recheck'],
     [2,'segment_start'],[2,'segment_stop'],[2,'recheck']]);
-  assert(segments.every(row=>row.stage===111&&row.reason===64&&row.target_name==='橙块'));
-  assert.equal(segments[0].roi_count,1);
-  assert.deepEqual(segments[0].roi_kinds,['绿块']);
+  assert(segments.every(row=>row.stage===111&&row.reason===10&&row.target_name==='橙块'));
+  assert.equal(segments[0].roi_count,2);
+  assert.deepEqual(segments[0].roi_kinds,['绿块','蓝块']);
   const stops=segments.filter(row=>row.phase==='segment_stop');
   assert(stops.every(row=>Math.abs(row.distance_cm-15)<.01&&row.frame_id===null));
   const checks=segments.filter(row=>row.phase==='recheck');
   assert.deepEqual(checks.map(row=>row.mouth_result),['occupied','empty']);
-  assert.deepEqual(checks.map(row=>row.roi_kinds),[['绿块'],[]]);
+  assert.deepEqual(checks.map(row=>row.roi_kinds),[['蓝块'],[]]);
   assert(checks.every((row,i)=>row.tick>stops[i].tick&&Number.isInteger(row.frame_id)));
   assert(checks[1].frame_id>checks[0].frame_id);
-  assert(steps.some(row=>row.from===111&&row.stage===203&&row.reason===68&&
+  assert(steps.some(row=>row.from===111&&row.stage===210&&row.reason===121&&
     row.target_kind===3&&row.tick>=checks[1].tick));
   assert(!steps.some(row=>row.reason===48));
   if(process.env.KEY3_MOUTH_REVERSE_JSONL)fs.writeFileSync(process.env.KEY3_MOUTH_REVERSE_JSONL,dump,'utf8');
-  console.log('PASS: KEY3 export records wrong green, both 15 cm legs and each post-stop frame');
+  console.log('PASS: KEY3 export records mixed blue then blue, both 15 cm legs and each post-stop frame');
 
   const interrupted=taggedRun(fixtures,'MOUTH_REVERSE_KEY4').trimEnd().split('\n').map(JSON.parse);
   const abort=interrupted.find(row=>row.type==='MOUTH_REVERSE'&&row.phase==='interrupted');
   assert(abort&&abort.segment===1&&Math.abs(abort.distance_cm-5)<.01);
   assert(interrupted.some(row=>row.type==='END'&&row.stage===111&&row.reason===22));
   console.log('PASS: KEY4 records the partial wrong-mouth leg');
+}
+{
+  const dump=taggedRun(fixtures,'LEGAL_MIXED_CARGO');
+  const steps=dump.trimEnd().split('\n').map(JSON.parse);
+  expectGripWait(steps,2,204,206);
+  const closing=steps.find(r=>r.type==='LOWER_DIAG'&&r.trip===2&&r.stage===204&&r.reason===47);
+  assert(closing?.frames.some(f=>f.vote===1&&f.objects.filter(o=>o.in_roi).map(o=>o.kind).join(',')==='1,2'));
+  const release=steps.find(r=>r.from===207&&r.stage===208&&r.trip===2);
+  assert(release&&release.target_kind===1&&release.zone_kind===(release.team===1?8:6)&&release.released_count===2);
+  assert(!steps.some(r=>r.trip===2&&r.stage===111));
+  assert(steps.some(r=>r.stage===206&&r.trip===2&&r.reason_name==='载荷核验通过'));
+  if(process.env.KEY3_LEGAL_CARGO_JSONL)fs.writeFileSync(process.env.KEY3_LEGAL_CARGO_JSONL,dump,'utf8');
+  console.log('PASS: one green and one black vote as one legal load and deliver to the original material bay');
+}
+for(const label of ['CLEAR_SWING_EMPTY','CLEAR_SWING_STUCK','CLEAR_SWING_TIMEOUT']){
+  const dump=taggedRun(fixtures,label);
+  const steps=dump.trimEnd().split('\n').map(JSON.parse);
+  const legs=steps.filter(r=>r.type==='MOUTH_REVERSE'&&r.phase==='segment_start');
+  const checks=steps.filter(r=>r.type==='MOUTH_REVERSE'&&r.phase==='recheck');
+  assert.deepEqual(legs.map(r=>r.segment),[1,2]);
+  assert.deepEqual(checks.map(r=>r.roi_kinds),[['橙块','蓝块'],['橙块','蓝块']]);
+  const start=steps.find(r=>r.first_delivery&&r.from===111&&r.stage===112);
+  assert(start&&start.tick===checks[1].tick);
+  assert(!steps.some(r=>r.first_delivery&&r.stage===111&&r.seq>start.seq));
+  const swings=steps.filter(r=>r.type==='SWING');
+  assert.deepEqual(swings.map(r=>r.reason),label==='CLEAR_SWING_TIMEOUT'?[116,117]:[116,117,124]);
+  assert(Math.abs(Math.abs(swings[1].relative_deg)-135)<2);
+  if(label==='CLEAR_SWING_TIMEOUT'){
+    assert(steps.some(r=>r.stage===112&&r.first_delivery&&r.reason===127));
+    assert(steps.at(-2).stage===112 && steps.at(-2).reason===22);
+  }else{
+    assert(steps.some(r=>r.stage===112&&r.first_delivery&&r.reason===123));
+    const clear=steps.find(r=>r.type==='LOWER_DIAG'&&r.stage===112&&r.reason===126);
+    assert(clear?.latest.status==='empty'&&clear.tick>swings[2].tick);
+    assert(steps.some(r=>r.from===112&&r.stage===210&&r.tick===clear.tick));
+    const jam=steps.find(r=>r.type==='LOWER_DIAG'&&r.stage===112&&r.reason===125);
+    if(label==='CLEAR_SWING_STUCK'){
+      assert(jam?.frames.some(f=>f.objects.some(o=>o.kind===4&&o.in_roi)));
+      assert(clear.tick-jam.tick>=9000);
+    }else assert(!jam);
+  }
+  if(process.env.KEY3_CLEAR_SWING_EXPORT)fs.writeFileSync(process.env.KEY3_CLEAR_SWING_EXPORT+'-'+label+'.jsonl',dump,'utf8');
+  console.log('PASS: KEY3 '+label+' records exactly two retreat legs and one clearance swing');
 }
 {
   const steps=taggedRun(fixtures,'ROI_205').trimEnd().split('\n').map(JSON.parse);
@@ -150,7 +277,7 @@ function taggedRun(input,label){
   assert.deepEqual(snapshots.map(r=>r.frames.length),[1,3]);
   const stop=snapshots.at(-1);
   assert.equal(stop.stage,203);
-  assert.equal(stop.reason,11);
+  assert.equal(stop.reason,112);
   assert.equal(stop.target_name,'橙块');
   assert.equal(stop.match_count,0);
   assert.equal(stop.empty_count,0);
@@ -168,22 +295,6 @@ function taggedRun(input,label){
   assert.equal(steps.findLast(r=>r.type==='END').tick,stop.tick);
   if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-LOWER-DIAG.jsonl'),dump,'utf8');
   console.log('PASS: lower details export the three frames and identify the green ROI blocker during orange pursuit');
-}
-for(const label of ['MOUTH_RESUME','MOUTH_RESELECT']){
-  const dump=taggedRun(fixtures,label);
-  const steps=dump.trimEnd().split('\n').map(JSON.parse);
-  assert(steps.some(r=>r.type==='LOWER_DIAG'&&r.stage===203&&r.reason===48));
-  assert(steps.some(r=>r.type==='PLAN'&&r.stage===203&&r.next_kind===2&&r.next.x===138&&r.next.y===150));
-  const recheck=steps.find(r=>r.first_delivery&&r.stage===203&&r.reason===49);
-  assert(recheck);
-  if(label==='MOUTH_RESUME'){
-    assert(steps.some(r=>r.first_delivery&&r.seq>recheck.seq&&r.stage===203&&r.reason===2&&r.target_kind===3));
-  }else{
-    assert(steps.some(r=>r.first_delivery&&r.seq>recheck.seq&&r.stage===201&&r.reason===50));
-    assert(steps.some(r=>r.type==='DECISION'&&r.stage===201&&r.new_kind===1));
-  }
-  if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),dump,'utf8');
-  console.log('PASS: KEY3 '+label+' records the lateral move and its outcome');
 }
 if(process.env.KEY3_LEGACY_WIRE){
   const old=taggedRun(fs.readFileSync(process.env.KEY3_LEGACY_WIRE,'utf8'),'FIRST').trimEnd().split('\n').map(JSON.parse);
@@ -205,6 +316,48 @@ if(process.env.KEY3_V3_WIRE){
   assert.equal(old.findLast(r=>r.type==='END').released_count,2);
   assert.equal(old.at(-1).final_result,'两趟动作完成');
   console.log('PASS: version-3 KEY3 still decodes the original two trips');
+}
+for(const label of ['FIRST_DROP_SWEEP','FIRST_DROP_SEEN','REDOCK_FROM_83','REDOCK_FROM_85']){
+  const dump=taggedRun(fixtures,label);
+  const rows=dump.trimEnd().split('\n').map(JSON.parse);
+  if(label.startsWith('FIRST_DROP')){
+    assert(rows.some(r=>r.trip===1&&r.from===106&&r.stage===111&&r.reason===41));
+    assert(rows.some(r=>r.trip===1&&r.from===111&&r.stage===103&&r.reason===44));
+    const turns=rows.filter(r=>r.stage===103&&[59,60,61].includes(r.reason)).map(r=>r.reason);
+    assert.deepEqual(turns,label.endsWith('SWEEP')?[59,60,61]:[59,60]);
+    assert(rows.some(r=>r.stage===103&&r.reason===2&&r.seq>rows.findLast(t=>[59,60,61].includes(t.reason)).seq));
+  }else{
+    const previous=label.endsWith('83')?83:85;
+    const reapproach=rows.find(r=>r.type==='STEP'&&r.from===previous&&r.to===82&&r.reason===2);
+    assert(reapproach&&Math.hypot(reapproach.dx,reapproach.dy)>4);
+    assert(rows.some(r=>r.type==='NAV'&&r.tick===reapproach.tick&&r.stage===82&&
+      Math.hypot(r.target_forward,r.target_right)>0));
+    assert(rows.some(r=>r.stage===107&&r.seq>reapproach.seq));
+  }
+  if(process.env.KEY3_DROP_DOCK_EXPORT)fs.writeFileSync(process.env.KEY3_DROP_DOCK_EXPORT+'-'+label+'.jsonl',dump,'utf8');
+  console.log('PASS: KEY3 '+label+' firmware state and motion decoded');
+}
+for(const label of ['REVERSE_REPLAY_BLUE','REVERSE_REPLAY_GREEN']){
+  const dump=taggedRun(fixtures,label);
+  const rows=dump.trimEnd().split('\n').map(JSON.parse);
+  const begin=rows.find(r=>r.from===204&&r.stage===111&&r.reason===63);
+  const reverse=rows.find(r=>r.stage===111&&r.reason===54);
+  const end=rows.find(r=>r.from===111&&r.stage===203&&r.reason===55);
+  assert(begin?.relative_ms===18561&&reverse?.tick===begin.tick&&end?.tick>reverse.tick);
+  assert(rows.some(r=>r.type==='PLAN'&&r.stage===111&&r.next_kind===2&&r.tick===begin.tick));
+  assert(!rows.some(r=>r.stage===111&&r.reason===9));
+  const yaw=begin.yaw*Math.PI/180;
+  const distance=-(end.x-begin.x)*Math.sin(yaw)-(end.y-begin.y)*Math.cos(yaw);
+  assert(distance>=15&&distance<15.1);
+  assert.equal(rows.findLast(r=>r.type==='END')?.reason,22);
+  if(process.env.KEY3_REVERSE_REPLAY_EXPORT){
+    rows[0].replay={source_log:'KEY3-权重循环-2026-12-05T09-23-24-751Z-1.jsonl',source_relative_ms:18561,
+      rear_kind:label.endsWith('BLUE')?'blue':'green',right_cm:-4.7880182,forward_cm:-13.8189697,
+      reverse_cm:distance,control_test:'host_pose_injection'};
+    fs.writeFileSync(process.env.KEY3_REVERSE_REPLAY_EXPORT+'-'+label+'.jsonl',
+      rows.map(r=>JSON.stringify(r)).join('\n')+'\n','utf8');
+  }
+  console.log('PASS: KEY3 '+label+' emits a reverse plan at 18.561 s and completes the 15 cm leg');
 }
 for(const label of ['RECOVER_FOUND','RECOVER_EMPTY']){
   const dump=taggedRun(fixtures,label);
@@ -238,7 +391,8 @@ for(const label of ['BLACK','SECOND']){
   assert(steps.some(r=>r.from===108&&r.stage===109&&r.reason===38));
   assert(steps.some(r=>r.from===208&&r.stage===209&&r.reason===38));
   assert(!steps.some(r=>r.type==='DELIVERY'));
-  assert.match(steps.at(-1).final_result,/搜索结束，未找到可达目标 · 已松爪 3 次/);
+  assert(steps.some(r=>r.stage===210&&r.reason===122));
+  assert.match(steps.at(-1).final_result,/本趟超时 · 已松爪 3 次/);
   const decisions=steps.filter(r=>r.type==='DECISION');
   const third=decisions.find(r=>r.stage===201&&r.trip===3);
   assert(third&&third.new_kind===3&&third.new_weight>0);
@@ -321,7 +475,8 @@ async function browser(frames,targetStage){
     const file=await download;
     const output=fs.readFileSync(await file.path(),'utf8');
     assert.match(file.suggestedFilename(),/^KEY3-权重循环-/);
-    if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
+    if(targetStage===203)assert.match(output,/"type":"CHASE_DRIVE"/);
+    else if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
     else assert.match(output,/已松爪，按 50 cm\/s 直退 35 cm/);
     assert.match(await page.locator('#task-state').textContent(),new RegExp('任务号 '+targetStage));
     if(targetStage===108){
@@ -330,12 +485,21 @@ async function browser(frames,targetStage){
       assert.match(await page.locator('#task-plan').textContent(),/下一路径点 \(165, 73\) cm/);
       assert.equal(await page.locator('#key3-plan-marker').count(),1);
       assert.equal(await page.locator('#key3-lower-diag').isVisible(),true);
-      assert.match(await page.locator('#key3-lower-diag-text').textContent(),/蓝块夹爪区内/);
+      assert.match(await page.locator('#key3-lower-diag-text').textContent(),/绿块/);
+    }else if(targetStage===203){
+      await page.locator('#key3-chase-drive summary').click();
+      assert.match(await page.locator('#key3-chase-drive-text').textContent(),/任务 203 · 驱动开启/);
+      assert.match(await page.locator('#key3-chase-drive-text').textContent(),/前进 50.0 cm\/s · 转向 25.0 °\/s/);
+      assert.match(await page.locator('#key3-chase-drive-text').textContent(),/M4 .*PWM/);
     }else if(targetStage===210){
-      assert.match(await page.locator('#task-reason').textContent(),/第 4 趟 · 已松爪 3 次.*搜索结束/);
+      assert.match(await page.locator('#task-reason').textContent(),/第 4 趟 · 已松爪 3 次.*本趟超时/);
     }else if(targetStage===204){
       assert.match(await page.locator('#held-object').textContent(),/已发夹紧指令，等待闭合/);
       assert.match(await page.locator('#grip-angle').textContent(),/130°/);
+    }else if(targetStage===112){
+      assert.match(await page.locator('#task-state').textContent(),/张爪原地摆转/);
+      assert.match(await page.locator('#task-reason').textContent(),/左 \d+ \/ 右 \d+，向右摆/);
+      assert.match(await page.locator('#task-decision').textContent(),/C 张爪摆转/);
     }else{
       assert.match(await page.locator('#task-state').textContent(),/后退 15 cm 恢复/);
     }
@@ -351,6 +515,9 @@ if(process.argv.includes('--browser')){
     await browser(fixtureFrames(fixtures,'SECOND'),210);
     await browser(fixtureFrames(fixtures,'PICKUP_RETRY'),111);
     await browser(fixtureFrames(fixtures,'SECOND'),204);
+    await browser(fixtureFrames(fixtures,'SWING_RIGHT'),112);
+    await browser(fixtureFrames(fixtures,'CHASE_DRIVE'),203);
+
   })().catch(e=>{console.error(e);process.exitCode=1;});
 }
 

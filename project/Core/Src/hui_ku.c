@@ -561,9 +561,10 @@ static Plan next_plan(uint32_t now, uint8_t hazard)
                   angle_deg(atan2f(run.zone.zx - field_map.robot.x,
                                    run.zone.zy - field_map.robot.y) - yaw);
 
-    /* KEY3 aims from the first accepted position. KEY2 may approach again after a new fix. */
+    /* A new fix can put the robot outside the stopping tolerance. Resume the
+     * approach then; keep alignment through odometry jitter between fixes. */
     if ((run.embedded || run.stage != HUI_INIT) &&
-        (in_tolerance || (run.terminal_active && (run.embedded || !run.new_reference))))
+        (in_tolerance || (run.terminal_active && !run.new_reference)))
         return terminal_plan(now, visual_fresh, in_tolerance, yaw);
 
     run.settling = 0;

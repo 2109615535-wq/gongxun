@@ -231,6 +231,17 @@ void Motor_GetWheelTargets(int16_t targets[4])
     targets[3] = motor_drive_enabled && !motor_pwm_mode ? (int16_t)pid_motor4.target : 0;
 }
 
+void Motor_GetWheelPwm(uint16_t duty[4])
+{
+    static const uint32_t channels[4] = {TIM_CHANNEL_4, TIM_CHANNEL_3, TIM_CHANNEL_2, TIM_CHANNEL_1};
+    const uint32_t period = __HAL_TIM_GET_AUTORELOAD(&htim1) + 1U;
+    unsigned i;
+    for (i = 0; i < 4; ++i) {
+        uint32_t compare = __HAL_TIM_GET_COMPARE(&htim1, channels[i]);
+        duty[i] = (uint16_t)((compare * 1000U + period / 2U) / period);
+    }
+}
+
 void motor_process(void)
 {
     uint32_t now = HAL_GetTick();

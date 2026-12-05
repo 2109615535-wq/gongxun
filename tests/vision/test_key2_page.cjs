@@ -246,8 +246,9 @@ async function browserTest(){
       const little=(n,len)=>Array.from({length:len},(_,i)=>(n>>>(8*i))&255);
       const u16=n=>little(n,2),u32=n=>little(n,4),pose=(x,y,yaw)=>[...u32(x),...u32(y),...u32(yaw)];
       let seq=10,tick=10000,stream,timer,boot=0,session=0,end=false,connected=false;
-      let dropStart=true,roverState=0,roverReason=0;
+      let dropStart=true,roverState=0,roverReason=0,quiet=false,badRecord=-1,lostRecord=-1;
       const sent=window.motionCommands=[],requested=window.retryRequests=[],nonces=window.bootNonces=[];
+      const repair=window.repairTraffic=[];
       function emit(type,payload){
         if(!connected)return;
         const raw=[1,type,...u16(seq++),...u16(payload.length),...u32(tick),...payload];
@@ -265,30 +266,40 @@ async function browserTest(){
         emit(12,[...u32(boot),...u32(session),...u32(count),...u32(0),...u32(100),...u32(end?300:0),...u16(count),end?2:session?1:0,2]);
       }
       function emitLive(){
+        if(quiet)return;
         tick+=100;
         emit(1,[roverState,roverReason,0,0,...u16(50),7,...pose(1610,710,18000),...u32(12),...u16(18000)]);
       }
       window.setRoverMission=(step,reason)=>{roverState=step;roverReason=reason;emitLive();};
       window.key4Physically=()=>{end=true;roverState=roverReason=0;emitMeta();};
+      window.breakLogRecord=seq=>{badRecord=seq;};
+      window.dropLogReply=seq=>{lostRecord=seq;};
       const fake={async open(){
         connected=true;this.readable=new ReadableStream({start(controller){stream=controller;}});
         this.writable=new WritableStream({write(bytes){
           const request=new TextDecoder().decode(bytes).trim();
           if(request==='GET'){
-            emit(5,[...u32(17),...pose(1610,710,18000),...pose(0,0,0),...u16(0x20)]);
+            emit(5,[...u32(17),...pose(1610,710,18000),...pose(0,0,0),...u16(0x220)]);
             emit(9,[0,0]);emitMeta();
           }else if(request.startsWith('KRUN?,')){
             const nonce=Number(request.split(',')[1]);nonces.push(nonce);
             boot||=nonce;emitMeta();
-          }else if(request.startsWith('KREAD,')){
+          }else if(/^KREADQ?,/.test(request)){
             const [,b,s,start]=request.split(',').map(Number);requested.push(start);
             if(b!==boot||s!==session){emitMeta();return;}
             if(dropStart){dropStart=false;return;}
+            if(request.startsWith('KREADQ,')){
+              if(!end)throw Error('active log requested quiet read');
+              quiet=true;repair.push(start);
+            }
+            if(start===lostRecord)return;
             const stop=Math.min(end?7:5,start+2),out=[...u32(boot),...u32(session),...u32(start),...u32(stop),stop-start];
-            for(let i=start;i<stop;i++)out.push(...u32(i),...u32([100,105,155,230,245,250,300][i]),i+1,rows[i].length,...rows[i]);
+            for(let i=start;i<stop;i++)out.push(...u32(i),...u32([100,105,155,230,245,250,300][i]),i===badRecord?255:i+1,rows[i].length,...rows[i]);
             emit(13,out);
+          }else if(request==='KRESUME'){
+            repair.push('resume');quiet=false;emitLive();
           }else if(request.includes(',K,2*')){
-            sent.push(request);session=1;roverState=85;roverReason=0x80;end=false;emitMeta();
+            sent.push(request);session++;roverState=85;roverReason=0x80;end=false;emitMeta();
             emit(8,[...u32(Number(request.split(',')[1])),0,85]);
           }
         }});
@@ -337,14 +348,39 @@ async function browserTest(){
     assert.match(jsonl.at(-1).final_result,/扫描一圈未取得己方物资区坐标/);
     assert.equal(jsonl.find(r=>r.type==='START').source,2);
     assert.match(download.suggestedFilename(),/^KEY2-物资区对正-.+\.jsonl$/);
+    await page.waitForFunction(()=>repairTraffic.includes('resume'));
+    assert.deepEqual(await page.evaluate(()=>repairTraffic),[5,'resume']);
+    await page.locator('#remote-key2').click();
+    await page.locator('#key2-detail').filter({hasText:'已收 5 / 5 条'}).waitFor();
+    await page.evaluate(()=>{breakLogRecord(5);key4Physically();});
+    await page.waitForFunction(()=>repairTraffic.filter(item=>item==='resume').length===2);
+    assert.deepEqual(await page.evaluate(()=>repairTraffic),[5,'resume',5,5,5,'resume']);
+    assert.match(await page.locator('#key2-detail').textContent(),/已收 6 \/ 7 条.*缺记录序号 5.*补读跳过 1 条/);
+    const partial=page.waitForEvent('download');
+    await page.locator('#key2-export').click();
+    const damaged=fs.readFileSync(await (await partial).path(),'utf8').trimEnd().split('\n').map(JSON.parse);
+    assert.equal(damaged.at(-2).type,'END');
+    assert.equal(damaged.at(-2).seq,6);
+    assert.equal(damaged.at(-1).mcu_unavailable_records,0);
+    assert.deepEqual(damaged.at(-1).read_errors,[{seq:5,reason:'未知 KEY2 记录类型'}]);
+    assert.deepEqual(damaged.at(-1).missing_ranges,[{from_seq:5,to_seq_exclusive:6}]);
+    await page.locator('#remote-key2').click();
+    await page.locator('#key2-detail').filter({hasText:'已收 5 / 5 条'}).waitFor();
+    await page.evaluate(()=>{dropLogReply(5);key4Physically();});
+    await page.waitForFunction(()=>repairTraffic.filter(item=>item==='resume').length===3);
+    assert.deepEqual(await page.evaluate(()=>repairTraffic.slice(-5)),[5,5,5,6,'resume']);
+    assert.match(await page.locator('#key2-detail').textContent(),/缺记录序号 5.*补读请求超时/);
     await page.waitForTimeout(1100); // Allow the page's normal periodic IndexedDB write.
     await page.reload();
+    await page.locator('#key2-run option[value="'+oldNonce+'/1"]').waitFor({state:'attached'});
+    await page.locator('#key2-run').selectOption(oldNonce+'/1');
     await page.locator('#key2-state').filter({hasText:'已收齐'}).waitFor();
     assert.equal(await page.locator('#key2-export').isEnabled(),true);
     assert.equal(await page.locator('#key2-steps li').count(),1);
     assert.equal(await page.locator('#key2-trails polyline').count(),2);
     assert.deepEqual(errors,[]);
     console.log('PASS: Edge mock UART KEY2, wireless retry, reconnect, physical KEY4, automated JSONL download, IndexedDB reload, stage list and two trajectories');
+    console.log('PASS: sealed log pauses live traffic, retries bad record twice, keeps later END, exposes missing sequence, and resumes live traffic');
   } finally { await browser.close(); }
 }
 

@@ -49,6 +49,7 @@ typedef int GPIO_PinState;
 #define TIM_CHANNEL_4 3
 #define __HAL_TIM_GET_AUTORELOAD(h) 8399U
 #define __HAL_TIM_SET_COMPARE(h,c,p) ((h)->compare[c]=(p))
+#define __HAL_TIM_GET_COMPARE(h,c) ((h)->compare[c])
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *, uint16_t);
 void HAL_GPIO_WritePin(GPIO_TypeDef *, uint16_t, GPIO_PinState);
 int HAL_TIM_PWM_Start(TIM_HandleTypeDef *, uint32_t);

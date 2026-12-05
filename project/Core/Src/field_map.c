@@ -446,6 +446,7 @@ void field_map_forget_material(VisionKind kind, uint32_t track_id, float x, floa
                                  p->track_id==track_id;
         if (same_track || (!known && i==fallback)) continue;
         if (i<map->first_current) ++history;
+        else map->upper_slots[kept-history]=map->upper_slots[i-map->first_current];
         map->points[kept++]=*p;
     }
     map->count=(uint8_t)kept; map->first_current=(uint8_t)history;
@@ -491,6 +492,7 @@ static void refresh_materials(const VisionObservation *o, const FieldPose *pose)
             if (map->dropped!=UINT32_MAX) ++map->dropped;
             continue;
         }
+        map->upper_slots[map->count-map->first_current]=(uint8_t)(i+1U);
         map->points[map->count++]=point;
     }
 }

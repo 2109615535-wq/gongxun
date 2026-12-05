@@ -60,6 +60,8 @@ typedef struct {
     FieldMaterial points[FIELD_TRACK_CAPACITY];
     uint32_t frame, captured_ms, dropped;
     uint8_t count, first_current, observed;
+    /* For points[first_current + k], the 1-based upper-camera slot in this frame. */
+    uint8_t upper_slots[VISION_MAX_OBJECTS];
 } FieldMaterialMap;
 extern FieldMaterialMap field_material_map;
 extern FieldMap field_map;
