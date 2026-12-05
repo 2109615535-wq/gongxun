@@ -82,6 +82,8 @@ static void fd_fixture(void)
 }
 static void fd_wait_for_grip_recheck(void)
 {
+    FdPoint just_before,back;
+    float heading;
     assert(mission.stage==FD_LOAD && mission.grip_pending && !mission.loaded &&
            !mission.dock_active && servo_angle==FD_LOADED_CLAW_DEG);
     stopped();
@@ -94,7 +96,27 @@ static void fd_wait_for_grip_recheck(void)
     stopped();
     ++tick; move();
     assert(mission.stage==FD_LOAD && mission.grip_pending && !mission.loaded &&
-           mission.reason==FD_GRIP_RECHECK && !mission.dock_active);
+           mission.reason==FD_GRIP_BACK && !mission.dock_active &&
+           body_motion.target_forward==-FD_RETREAT_SPEED_CM_S && servo_angle==FD_LOADED_CLAW_DEG);
+    heading=mission.retreat_yaw/FD_RAD;
+    just_before=fd_at(mission.retreat_origin,mission.retreat_yaw,0,-(FD_GRIP_BACK_CM-.1f));
+    back=fd_at(mission.retreat_origin,mission.retreat_yaw,0,-(FD_GRIP_BACK_CM+.05f));
+    fd_test_pose(just_before.x,just_before.y,heading);
+    move();
+    assert(mission.reason==FD_GRIP_BACK && body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
+    fd_test_pose(back.x,back.y,heading);
+    move(); stopped();
+    assert(mission.reason==FD_GRIP_BACK_SETTLE && servo_angle==FD_LOADED_CLAW_DEG);
+    move(); stopped(); /* Same encoder sample. */
+    assert(mission.reason==FD_GRIP_BACK_SETTLE);
+    fd_test_pose(back.x,back.y,heading);
+    encoder1.speed=10000;
+    move(); stopped();
+    assert(mission.reason==FD_GRIP_BACK_SETTLE);
+    encoder1.speed=0;
+    fd_test_pose(back.x,back.y,heading);
+    move();
+    assert(mission.reason==FD_GRIP_RECHECK && !mission.lower_count);
     stopped();
 }
 
@@ -236,12 +258,14 @@ static void fd_grip_wait_requires_fresh_lower(void)
     mission.stage=step=FD_LOAD;
     fd_lower_green(); move();
     assert(mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
-    fd_wait_for_grip_recheck();
+    tick=mission.grip_started+FD_GRIP_WAIT_MS-40U;
+    fd_test_pose(gx(),150,0); move();
+    assert(step==FD_LOAD && mission.reason==FD_GRIP_BACK && Motor_DriveEnabled());
     key_press(key4_Pin);
     assert(step==0 && !mission.owns && servo_angle==50 && mission.outcome==FD_INTERRUPTED);
     tick+=FD_GRIP_WAIT_MS; move(); stopped();
     assert(!mission.dock_active);
-    puts("PASS: stays stopped at 300 ms until a newer lower frame confirms the grip; KEY4 interrupts");
+    puts("PASS: waits 300 ms, backs 5 cm, rejects pre-stop frames, and KEY4 interrupts the short reverse");
 }
 
 static void fd_grip_recheck_empty(void)
@@ -250,9 +274,9 @@ static void fd_grip_recheck_empty(void)
     mission.stage=step=FD_LOAD;
     fd_lower_green(); move();
     fd_wait_for_grip_recheck();
-    fd_test_pose(gx(),150,0); fd_camera(&vision.lower,0); move(); stopped();
+    fd_test_pose(gx(),150-FD_GRIP_BACK_CM-.05f,0); fd_camera(&vision.lower,0); move(); stopped();
     assert(step==FD_LOAD && task_info.outside_frames==1 && servo_angle==FD_LOADED_CLAW_DEG);
-    fd_test_pose(gx(),150,0); fd_camera(&vision.lower,0); move();
+    fd_test_pose(gx(),150-FD_GRIP_BACK_CM-.05f,0); fd_camera(&vision.lower,0); move();
     assert(step==111 && !mission.grip_pending && !mission.loaded &&
            servo_angle==FD_EMPTY_CLAW_DEG && body_motion.target_forward==-FD_RETREAT_SPEED_CM_S);
     puts("PASS: two fresh empty frames after closing release the claw and back up in 111");
@@ -810,6 +834,7 @@ static void fd_wrong_mouth_key4(void)
 
 static void fd_multiple_mouth_keeps_retreating(void)
 {
+    const float backed=FD_GRIP_BACK_CM+.05f;
     fd_start_orange_chase();
     fd_state(FD_LOAD,FD_VERIFY_LOAD);
     fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
@@ -822,8 +847,8 @@ static void fd_multiple_mouth_keeps_retreating(void)
     }
     move(); stopped();
     assert(step==204 && mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
-    tick=mission.grip_started+FD_GRIP_WAIT_MS;
-    fd_wrong_mouth_pose(0);
+    fd_wait_for_grip_recheck();
+    fd_wrong_mouth_pose(backed);
     fd_camera(&vision.lower,2);
     for (unsigned i=0;i<2;++i) {
         vision.lower.objects[i].kind=VISION_ORANGE;
@@ -834,25 +859,26 @@ static void fd_multiple_mouth_keeps_retreating(void)
            mission.recovery==FD_RECOVERY_OPEN && !mission.grip_pending &&
            servo_angle==FD_EMPTY_CLAW_DEG);
     tick=mission.mouth_reverse.opened_at+FD_GRIP_WAIT_MS-41U;
-    fd_wrong_mouth_pose(0); move(); stopped();
+    fd_wrong_mouth_pose(backed); move(); stopped();
     ++tick; move();
     assert(step==111 && mission.recovery==FD_RECOVERY_BACK && body_motion.target_forward==-50);
-    fd_wrong_mouth_pose(15); move(); stopped();
-    fd_wrong_mouth_mark_stopped(15);
-    fd_wrong_mouth_pose(15);
+    fd_wrong_mouth_pose(backed+15.05f); move(); stopped();
+    fd_wrong_mouth_mark_stopped(backed+15.05f);
+    fd_wrong_mouth_pose(backed+15.05f);
     fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
     move();
     assert(step==111 && mission.mouth_reverse.segment==2 && servo_angle==FD_EMPTY_CLAW_DEG &&
            body_motion.target_forward==-50 && !mission.grip_pending);
-    fd_wrong_mouth_pose(30); move(); stopped();
-    fd_wrong_mouth_mark_stopped(30);
-    fd_wrong_mouth_pose(30); fd_camera(&vision.lower,0); move(); stopped();
+    fd_wrong_mouth_pose(backed+30.1f); move(); stopped();
+    fd_wrong_mouth_mark_stopped(backed+30.1f);
+    fd_wrong_mouth_pose(backed+30.1f); fd_camera(&vision.lower,0); move(); stopped();
     assert(step==203 && mission.reason==FD_CLEAR_MOUTH_DONE);
     puts("PASS: two same-color blocks enter 111 and one remaining target still requires another leg");
 }
 
 static void fd_orange_ambiguous_recheck(VisionKind result)
 {
+    const float backed=FD_GRIP_BACK_CM+.05f;
     uint32_t stop_at;
     fd_start_orange_chase();
     mission.now=tick;
@@ -866,9 +892,9 @@ static void fd_orange_ambiguous_recheck(VisionKind result)
     vision.lower.age_ms=tick-mission.grip_started+139U; /* Captured before the close. */
     move(); stopped();
     assert(step==204 && mission.grip_pending && servo_angle==FD_LOADED_CLAW_DEG);
-    tick=mission.grip_started+FD_GRIP_WAIT_MS;
+    fd_wait_for_grip_recheck();
     for (unsigned i=0;i<2;++i) {
-        fd_wrong_mouth_pose(0);
+        fd_wrong_mouth_pose(backed);
         fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
         vision.lower.objects[0].in_roi=0;
         move();
@@ -876,28 +902,28 @@ static void fd_orange_ambiguous_recheck(VisionKind result)
     }
     assert(step==111 && mission.orange_recheck && !mission.loaded &&
            servo_angle==FD_LOADED_CLAW_DEG && body_motion.target_forward==-50);
-    fd_wrong_mouth_pose(15.1f);
+    fd_wrong_mouth_pose(backed+15.1f);
     fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
     move(); stopped();
     assert(mission.recovery==FD_RECOVERY_SETTLE && servo_angle==FD_LOADED_CLAW_DEG);
-    fd_wrong_mouth_mark_stopped(15.1f);
+    fd_wrong_mouth_mark_stopped(backed+15.1f);
     stop_at=mission.recheck_since;
     move(); stopped();
     assert(!mission.loaded && !task_info.inside_frames); /* Still the pre-stop frame. */
     if (result==VISION_ORANGE) {
-        fd_wrong_mouth_pose(15.1f);
+        fd_wrong_mouth_pose(backed+15.1f);
         fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
         move();
         assert(step==206 && mission.loaded && mission.reason==FD_ORANGE_RECHECK_OK &&
                mission.zone_kind==hui_ku_zone(1).kind && servo_angle==FD_LOADED_CLAW_DEG);
     } else if (result==VISION_NONE) {
-        fd_wrong_mouth_pose(15.1f); fd_camera(&vision.lower,0); move(); stopped();
+        fd_wrong_mouth_pose(backed+15.1f); fd_camera(&vision.lower,0); move(); stopped();
         assert(step==111 && servo_angle==FD_LOADED_CLAW_DEG);
-        fd_wrong_mouth_pose(15.1f); fd_camera(&vision.lower,0); move(); stopped();
+        fd_wrong_mouth_pose(backed+15.1f); fd_camera(&vision.lower,0); move(); stopped();
         assert(step==203 && mission.reason==FD_ORANGE_RECHECK_EMPTY && servo_angle==FD_EMPTY_CLAW_DEG);
     } else {
         tick=stop_at+FD_ORANGE_RECHECK_MS-41U;
-        fd_wrong_mouth_pose(15.1f);
+        fd_wrong_mouth_pose(backed+15.1f);
         fd_lower_green(); vision.lower.objects[0].kind=VISION_ORANGE;
         vision.lower.objects[0].in_roi=0;
         move(); stopped();
@@ -1270,6 +1296,51 @@ static void fd_chase_lost_target_timeout(void)
     assert(tick-start==1000U && step==205 && mission.reason==FD_NO_TARGET);
     key_press(key4_Pin);
     puts("PASS: 203 accepts lower observations through 350 ms and reselects at 1000 ms of target loss");
+}
+
+static void fd_upper_wait_diagnostics(void)
+{
+    const FdPoint car={150,150};
+    FdChoice choice=no_choice;
+    uint32_t started,first_seq;
+    fd_fixture();
+    mission.trip=2;
+    mission.now=tick;
+    choice.kind=VISION_GREEN;
+    choice.point=(FdPoint){170,200};
+    fd_apply_choice(choice,FD_PICK_ROUTE);
+    fd_test_pose(car.x,car.y,0);
+    fd_camera(&vision.lower,0);
+    fd_camera(&vision.upper,0);
+    vision.upper.fresh=vision.upper.available=0;
+    vision.upper.status=VISION_OBS_OVERFLOW;
+    vision.upper.age_ms=196;
+    move(); stopped();
+    assert(step==202 && mission.reason==FD_UPPER_WAIT && mission.lower_ready);
+    started=mission.wait_since;
+    first_seq=hui_log.seq;
+
+    ++tick;
+    ++vision.upper.frame_id;
+    move(); stopped();
+    assert(hui_log.seq==first_seq);
+    ++tick;
+    ++vision.upper.frame_id;
+    vision.upper.status=VISION_OBS_FAULT;
+    move(); stopped();
+    assert(hui_log.seq==first_seq+1U && mission.wait_since==started);
+
+    tick=started+FD_WAIT-40U;
+    fd_test_pose(car.x,car.y,0);
+    fd_camera(&vision.lower,0);
+    fd_camera(&vision.upper,0);
+    vision.upper.fresh=vision.upper.available=0;
+    vision.upper.status=VISION_OBS_FAULT;
+    vision.upper.age_ms=161;
+    move(); stopped();
+    assert(step==202 && mission.reason==FD_UPPER_WAIT && mission.outcome==FD_PROTECTED);
+    fd_wire_log("UPPER_WAIT");
+    puts("PASS: changed upper status is logged during 202 wait without restarting its 3000 ms timer");
 }
 
 static void fd_old_point(void)
@@ -1882,8 +1953,8 @@ static void fd_block_send_test(void)
            servo_angle==FD_LOADED_CLAW_DEG);
     tick+=19; move(); stopped();
     assert(step==204 && mission.grip_pending && !task_info.inside_frames);
-    tick+=FD_GRIP_WAIT_MS;
-    fd_test_pose(150,150,0);
+    fd_wait_for_grip_recheck();
+    ++tick;
     fd_camera(&vision.lower,1); vision.lower.objects[0].kind=VISION_BLACK;
     vision.lower.objects[0].in_roi=1; move();
     assert(step==206 && mission.loaded && task_info.held_kind==VISION_BLACK && mission.released_count==1);
@@ -2387,6 +2458,143 @@ static void fd_blocked_redirect_confirmation(void)
     puts("PASS: an already-known alternative cannot redirect on the first blocked frame or a duplicate");
 }
 
+static void fd_route_timeout_scene(FdPoint goal,VisionKind alternative,uint8_t blocked)
+{
+    fd_test_pose(150,150,0);
+    fd_camera(&vision.upper,blocked?3:2);
+    fd_item(&vision.upper,0,VISION_ORANGE,goal.x,goal.y,0);
+    fd_item(&vision.upper,1,alternative,180,203,0);
+    if (blocked) fd_scene_item(2,VISION_BLUE,0,28);
+    fd_camera(&vision.lower,0);
+}
+
+static void fd_chase_route_timeout(uint8_t recovered)
+{
+    const FdPoint goal=fd_weighted_chase(VISION_ORANGE,0,62);
+    const FdPoint blocker={150,178};
+    uint32_t started;
+    unsigned i;
+    field_material_map.count=field_material_map.first_current=0;
+    mission.encounter.action=FD_BYPASS;
+    mission.encounter.tried=1U<<FD_BYPASS;
+    mission.encounter.goal_kind=VISION_ORANGE;
+    mission.encounter.goal=goal;
+    mission.encounter.via=blocker;
+    mission.encounter.block=(FdObstacle){blocker,VISION_BLUE,0,0};
+    fd_route_timeout_scene(goal,VISION_GREEN,1);
+    move(); stopped();
+    assert(step==203 && mission.reason==FD_ROUTE_RECHECK);
+    started=mission.route_recheck_since;
+    for (i=0;i<24;++i) {
+        /* Plausible alternatives alternate, so the blocked detour remains under review. */
+        fd_route_timeout_scene(goal,i%2U?VISION_GREEN:VISION_BLACK,1);
+        move(); stopped();
+        assert(step==203 && mission.reason==FD_ROUTE_RECHECK && mission.route_recheck_since==started);
+    }
+    tick=started+959U;
+    fd_route_timeout_scene(goal,VISION_BLACK,1);
+    move(); stopped();
+    assert(step==203 && mission.reason==FD_ROUTE_RECHECK && tick-started==999U);
+    tick=started+960U;
+    fd_route_timeout_scene(goal,VISION_GREEN,!recovered);
+    move();
+    assert(tick-started==1000U);
+    if (recovered) {
+        assert(step==203 && mission.reason==FD_BLOCK_BYPASS && Motor_DriveEnabled() &&
+               !mission.deferred_route_count);
+    } else {
+        stopped();
+        assert(step==201 && mission.reason==FD_ROUTE_RECHECK_TIMEOUT && mission.outcome==FD_RUNNING &&
+               mission.encounter.action==FD_NO_OPTION && fd_route_deferred(VISION_ORANGE,goal,0));
+        fd_route_timeout_scene(goal,VISION_GREEN,1);
+        move();
+        assert(step==202 && mission.target_kind==VISION_GREEN && mission.outcome==FD_RUNNING);
+    }
+    key_press(key4_Pin);
+    if (!recovered) fd_wire_log("ROUTE_RECHECK_TIMEOUT");
+    puts(recovered?"PASS: usable bypass at 1000 ms wins over the route recheck timeout":
+                   "PASS: failed bypass at 999 ms still waits; at 1000 ms it defers the target and reselects in 201");
+}
+
+static void fd_route_deferral_scene(FdPoint car,float yaw,FdPoint green,FdPoint orange)
+{
+    fd_test_pose(car.x,car.y,yaw);
+    fd_camera(&vision.upper,2);
+    fd_item(&vision.upper,0,VISION_GREEN,green.x,green.y,0);
+    fd_item(&vision.upper,1,VISION_ORANGE,orange.x,orange.y,0);
+    /* Keep both positions available to planning while neither provides a chase range. */
+    vision.upper.objects[0].distance_mm=vision.upper.objects[1].distance_mm=-1;
+    fd_camera(&vision.lower,0);
+}
+
+static void fd_no_route_reselection_loop(void)
+{
+    const uint8_t red=RETURN_TEAM==VISION_RED;
+    const FdPoint car={red?136.42f:163.58f,red?94.08f:205.92f};
+    const FdPoint green={red?147.07f:152.93f,red?70.60f:229.40f};
+    const FdPoint orange={red?136.80f:163.20f,red?71.00f:229.00f};
+    const float yaw=red?168.0f:-12.0f;
+    FdPoint moved=car;
+    unsigned i;
+    fd_fixture();
+    mission.trip=8;
+    mission.released_count=7;
+    field_material_map.count=2;
+    field_material_map.first_current=2;
+    field_material_map.points[0]=(FieldMaterial){green.x,green.y,VISION_GREEN,0,11};
+    field_material_map.points[1]=(FieldMaterial){orange.x,orange.y,VISION_ORANGE,0,12};
+    for (i=0;i<12 && step!=210;++i) {
+        fd_route_deferral_scene(car,yaw,green,orange);
+        move();
+    }
+    assert(step==210 && mission.deferred_route_count==2 && !mission.omitted_count &&
+           mission.search.moving==1 && Motor_DriveEnabled());
+    assert(fd_route_deferred(VISION_GREEN,green,0) && fd_route_deferred(VISION_ORANGE,orange,0));
+    for (i=0;i<15;++i) {
+        moved.x=car.x+.4f*(i%2U);
+        fd_route_deferral_scene(moved,yaw,green,orange);
+        move();
+        assert(step==210 && mission.deferred_route_count==2 && Motor_DriveEnabled());
+    }
+    moved=fd_at(car,0,0,red?6:-6);
+    fd_route_deferral_scene(moved,yaw,green,orange);
+    move();
+    assert(!mission.deferred_route_count && (step==202 || step==203));
+    key_press(key4_Pin);
+    fd_wire_log("ROUTE_DEFER_LOOP");
+    puts("PASS: logged green/orange geometry stops switching, moves to observe, and reselects after 6 cm of travel");
+}
+
+static void fd_no_route_moved_blocker(void)
+{
+    const FdPoint car={150,150},target={150,203},blocker={150,180};
+    unsigned i;
+    fd_fixture();
+    mission.target_kind=VISION_GREEN;
+    mission.selected=target;
+    mission.target_lock.track=11;
+    fd_test_pose(car.x,car.y,0);
+    mission.block_found=1;
+    mission.block_kind=VISION_BLUE;
+    mission.blocked=blocker;
+    fd_defer_current_route(no_target);
+    assert(fd_route_deferred(VISION_GREEN,target,11) &&
+           !fd_route_deferred(VISION_GREEN,target,12));
+    for (i=0;i<4;++i) {
+        fd_test_pose(car.x,car.y,0);
+        fd_camera(&vision.upper,1);
+        fd_item(&vision.upper,0,VISION_BLUE,blocker.x+(i>=2U?7:0),blocker.y,0);
+        if (i==1U) vision.upper.objects[0].position_present=0;
+        mission.now=tick;
+        fd_upper(); fd_update_deferred_routes();
+        assert(fd_route_deferred(VISION_GREEN,target,11)==(i<3U));
+        fd_upper(); fd_update_deferred_routes();
+        assert(fd_route_deferred(VISION_GREEN,target,11)==(i<3U));
+    }
+    key_press(key4_Pin);
+    puts("PASS: duplicate and coordinate-free frames keep the old route deferred; two fresh views of a moved blocker release it");
+}
+
 static void fd_lower_cargo(const VisionKind *kinds,unsigned count)
 {
     unsigned i;
@@ -2480,10 +2688,11 @@ static void fd_reverse_replay(VisionKind kind)
     const FdPoint block=fd_at(here,rad,-4.7880182f,-13.8189697f);
     const FdPoint short_of_end=fd_at(here,rad,0,-14.9f);
     const FdPoint end=fd_at(here,rad,0,-15.02f);
+    const FdPoint pickup=fd_at(here,rad,0,FD_GRIP_BACK_CM+.05f);
     unsigned i;
     fd_weighted_chase(VISION_ORANGE,0,52);
-    tick=mission.started+18561U-FD_GRIP_WAIT_MS-120U;
-    fd_test_pose(here.x,here.y,yaw);
+    tick=mission.started+18561U-FD_GRIP_WAIT_MS-280U;
+    fd_test_pose(pickup.x,pickup.y,yaw);
     fd_camera(&vision.upper,1); fd_item(&vision.upper,0,VISION_ORANGE,orange.x,orange.y,0);
     mission.now=tick;
     fd_begin_chase((FdTarget){orange,&vision.upper.objects[0],20,0});
@@ -2493,7 +2702,7 @@ static void fd_reverse_replay(VisionKind kind)
     assert(step==204 && mission.grip_pending);
 
     if (kind==VISION_BLUE) fd_map_blue(block);
-    tick+=FD_GRIP_WAIT_MS;
+    fd_wait_for_grip_recheck();
     for (i=0;i<2;++i) {
         fd_test_pose(here.x,here.y,yaw);
         fd_camera(&vision.upper,kind==VISION_GREEN);
@@ -2701,7 +2910,7 @@ int main(int argc,char **argv)
     RUN(fd_grip_recheck_empty());RUN(fd_abandon_rechecks_orange_in_roi());
     RUN(fd_colour_corridor());RUN(fd_chase_direct_and_detour());RUN(fd_approach_turn_and_wait());
     RUN(fd_chase_drive_log());
-    RUN(fd_blocks_and_search());RUN(fd_chase_lost_target_timeout());RUN(fd_old_point());
+    RUN(fd_blocks_and_search());RUN(fd_chase_lost_target_timeout());RUN(fd_upper_wait_diagnostics());RUN(fd_old_point());
     RUN(fd_trial_insert());RUN(fd_mixed_lower_view());
     RUN(fd_wrong_mouth_reverses_30());RUN(fd_wrong_mouth_clears_in_15());
     RUN(fd_wrong_mouth_waits_for_lower());RUN(fd_wrong_mouth_key4());RUN(fd_multiple_mouth_keeps_retreating());
@@ -2729,6 +2938,8 @@ int main(int argc,char **argv)
     RUN(fd_field_target_frames()); RUN(fd_material_slots()); RUN(fd_all_options_rejected());
     RUN(fd_field_mouth_A(0)); RUN(fd_field_mouth_A(1)); RUN(fd_blue_right_bypass()); RUN(fd_dense_route_commit());
     RUN(fd_blocked_redirect_confirmation());
+    RUN(fd_chase_route_timeout(0)); RUN(fd_chase_route_timeout(1));
+    RUN(fd_no_route_reselection_loop()); RUN(fd_no_route_moved_blocker());
     RUN(fd_legal_material_load(VISION_GREEN,2,0)); RUN(fd_legal_material_load(VISION_GREEN,2,1));
     RUN(fd_legal_material_load(VISION_BLACK,3,1));
     RUN(fd_illegal_cargo(0)); RUN(fd_illegal_cargo(1)); RUN(fd_illegal_cargo(2)); RUN(fd_illegal_cargo(3));

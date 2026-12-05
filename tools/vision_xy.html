@@ -40,6 +40,7 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <section class="panel key2-panel" aria-label="KEY2 与 KEY3 运行记录">
 <div class="panel-head"><h2>KEY2 回库 / KEY3 转运记录</h2><div class="controls"><select id="key2-run" aria-label="选择回库记录"><option value="">暂无记录</option></select><button id="key2-export" disabled>导出本趟 JSONL</button></div></div>
 <div class="key2-content"><strong id="key2-state" role="status">连接串口后按 KEY2 开始</strong><div id="key2-detail" class="mini">KEY2 按 KEY4 结束记录。KEY3 在完成、保护停车或按 KEY4 后封存。等页面收齐后再断电。</div><div id="key2-storage" class="mini" hidden></div>
+<div id="key3-upper-status" class="mini" hidden></div>
 <details id="key3-lower-diag" hidden><summary>KEY3 下视明细</summary><pre id="key3-lower-diag-text"></pre></details>
 <details id="key3-chase-drive" hidden><summary>KEY3 追物底盘</summary><pre id="key3-chase-drive-text"></pre></details>
 <div id="key2-replay" class="key2-replay" hidden><div><svg id="key2-trails" viewBox="0 0 350 280" role="img" aria-label="纯里程推算和视觉修位后轨迹"></svg><div class="mini key2-legend"><span class="key2-odom">橙线 · 纯里程推算</span><span class="key2-corrected">青线 · 视觉修位后</span></div></div><ol id="key2-steps" aria-label="回库阶段及耗时"></ol></div></div>
@@ -150,7 +151,9 @@ const VisionXY = (() => {
      126:'摆转后确认空口，接回原流程',127:'清口摆转未回正，停车',
      128:'橙块入爪标志不稳，保持闭爪后退 15 cm',129:'退满 15 cm，停稳后用新下视复验橙块',
      130:'复验确认单橙，保持夹持并回库',131:'复验确认空口，松爪重新追物',
-     132:'橙块复验超时，松爪重新追物',133:'路线受阻，等下一张上视确认'});
+     132:'橙块复验超时，松爪重新追物',133:'路线受阻，等下一张上视确认',
+     134:'保持闭爪，直退 5 cm 后复验',135:'已退 5 cm，等待车轮停稳',
+     136:'路线复核 1 秒超时，暂缓当前目标并重选'});
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
     '绕行段被挡','接近挡路块无路','上摄未就绪','该方向已试过','无其他合格候选',
@@ -387,6 +390,14 @@ const VisionXY = (() => {
       target_name:key3LowerKind(target_kind),distance_cm,frame_id:observed?frame:null,
       mouth_result:observed?(count?'occupied':'empty'):null,roi_count:observed?count:null,
       roi_kinds:[1,2,3,4,9].filter(kind=>mask&(1<<kind)).map(key3LowerKind)};
+  }
+  function key3UpperObservation(row){
+    const evidence=row?.evidence??0;
+    if(!(evidence&1024))return null;
+    const status_code=(evidence>>>11)&7;
+    const status=['ok','empty','stale','fault','overflow'][status_code]??'unknown';
+    return {status,status_code,available:!!(evidence&(1<<14)),fresh:!!(evidence&(1<<15)),
+      connected:!!(evidence&(1<<16)),target_count:(evidence>>>17)&255,aligned:!!(evidence&2)};
   }
   function readKey2Record(kind,r){
     if(kind===21){
@@ -1293,6 +1304,7 @@ const VisionXY = (() => {
           old_zone_name:r.old_zone?kinds[r.old_zone]:null,new_zone_name:kinds[r.new_zone]}:{}),
         ...(r.type==='DELIVERY'?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason]}:{}),
         ...(r.first_delivery?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason],
+          ...(r.evidence&1024?{upper_observation:key3UpperObservation(r)}:{}),
           route_name:firstRoutes[r.route],outcome_name:firstOutcome(r),
           ...(r.stage===106&&r.substage===86&&(r.reason===14||r.reason===15)?{dock_missing:[
             ...((r.evidence&8)?[]:['独立库口法线']),...((r.evidence&16)?[]:['实测送入和退出行程'])
@@ -1334,7 +1346,7 @@ const VisionXY = (() => {
       ...summary,timeline:details.timeline,odometry:details.odometry,corrected:details.corrected,fixes:details.fixes}]
       .map(row=>JSON.stringify(row)).join('\n')+'\n';
   }
-  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons};
+  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons,key3UpperObservation};
 })();
 if(typeof module!=='undefined')module.exports=VisionXY;
 if(typeof document!=='undefined') {
@@ -1472,6 +1484,7 @@ if(typeof document!=='undefined') {
     select.value=key2Selected;
     $('key2-export').disabled=!run?.records.size;
     if(!run){
+      $('key3-upper-status').hidden=true;
       $('key3-lower-diag').hidden=true;
       $('key3-chase-drive').hidden=true;
       set('key2-state',key2Online?'等待 KEY2 启动或 KEY3 首送':'连接串口后按 KEY2 或 KEY3 开始');
@@ -1504,6 +1517,15 @@ if(typeof document!=='undefined') {
       ' · 无线序号缺口 '+summary.uart5_sequence_gap_packets+lastFixText+terminalText+scanText+
       (gaps.length?' · 缺记录序号 '+gaps.slice(0,8).join('、')+(gaps.length>8?' 等':''):'')+
       (summary.read_errors?' · 补读跳过 '+summary.read_errors.length+' 条，最近 #'+summary.read_errors.at(-1).seq+' '+summary.read_errors.at(-1).reason:''));
+    const upperRow=rows.findLast(r=>r.first_delivery),upper=VisionXY.key3UpperObservation(upperRow);
+    $('key3-upper-status').hidden=!upper;
+    if(upper){
+      const statusLabel={ok:'正常',empty:'空帧',stale:'过期',fault:'故障',overflow:'溢出',unknown:'未知'};
+      const upperAge=upperRow.upper_age_ms===0xffffffff?'—':upperRow.upper_age_ms+' ms';
+      set('key3-upper-status','上摄 #'+upperRow.upper_frame+' · '+statusLabel[upper.status]+' · 帧龄 '+upperAge+
+        ' · 可用 '+Number(upper.available)+' · 新鲜 '+Number(upper.fresh)+' · 已对齐 '+Number(upper.aligned)+
+        ' · 有效目标 '+upper.target_count+' · 视觉链路'+(upper.connected?'在线':'断开'),upper.available?'':'warn');
+    }
     const lower=rows.findLast(r=>r.type==='LOWER_DIAG');
     $('key3-lower-diag').hidden=!lower;
     if(lower){
@@ -2407,8 +2429,9 @@ if(typeof document!=='undefined') {
     const gripPending=m&&m.held_kind===0&&p.grip>50&&(m.step===40||m.step===60);
     const key3GripPending=first&&m.held_kind===0&&(m.step===104||m.step===204)&&
       ([120,130,135].includes(p.grip)||(m.step===204&&p.grip===140));
-    const key3GripMessage=firstState?.stage===m?.step&&firstState?.reason===62
-      ?'夹持记录：已闭爪，等待新下视帧复验'
+    const gripReason=firstState?.stage===m?.step?firstState?.reason:null;
+    const key3GripMessage=[62,134,135].includes(gripReason)
+      ?'夹持记录：'+VisionXY.firstReasons[gripReason]
       :[135,140].includes(p?.grip)?'夹持记录：'+p.grip+'°，等待橙块复验':'夹持记录：已发夹紧指令，等待闭合';
     const released=firstState?.record_version>=3&&firstState.stage===m?.step&&firstState.release_state===1;
     set('task-counts',released?'':first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':

@@ -52,10 +52,14 @@ assert.equal(end.released_count,1);
 assert(!rows.some(row=>row.type==='DELIVERY'));
 function expectGripWait(steps,trip,gripStage,returnStage){
   const closed=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===47);
+  const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===134);
+  const settling=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===135);
   const recheck=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===62);
   const returning=steps.find(r=>r.trip===trip&&r.from===gripStage&&r.stage===returnStage);
-  assert(closed&&recheck&&returning&&closed.cargo===0&&recheck.cargo===0&&returning.cargo>0);
-  assert.equal(recheck.relative_ms-closed.relative_ms,300);
+  assert(closed&&backing&&settling&&recheck&&returning&&closed.cargo===0&&recheck.cargo===0&&returning.cargo>0);
+  assert.equal(backing.relative_ms-closed.relative_ms,300);
+  assert(backing.tick<settling.tick&&settling.tick<recheck.tick);
+  assert(Math.abs(Math.hypot(settling.x-backing.x,settling.y-backing.y)-5)<.1);
   assert(returning.relative_ms>recheck.relative_ms);
 }
 expectGripWait(rows,1,104,106);
@@ -74,6 +78,20 @@ assert(!rows.some(row=>row.stage===201));
 assert.match(String.fromCharCode(...Buffer.from(V.command(9,'K',[3]))),/^C1,9,K,3\*/);
 assert.equal(V.taskName({step:106}),'回物资区对正');
 assert.equal(V.taskName({step:112}),'张爪原地摆转');
+{
+  const rows=taggedRun(fixtures,'UPPER_WAIT').trimEnd().split('\n').map(JSON.parse);
+  const waiting=rows.filter(r=>r.type==='FIRST'&&r.stage===202&&r.reason===7);
+  const ended=rows.find(r=>r.type==='END');
+  assert.deepEqual(waiting.map(r=>r.upper_observation.status),['overflow','fault']);
+  assert.equal(waiting[0].upper_age_ms,196);
+  assert.deepEqual(waiting[0].upper_observation,{status:'overflow',status_code:4,available:false,
+    fresh:false,connected:true,target_count:0,aligned:false});
+  assert.equal(ended.upper_observation.status,'fault');
+  assert.equal(ended.upper_age_ms,161);
+  assert.equal(ended.relative_ms-waiting[0].relative_ms,3000);
+  assert.equal(V.key3UpperObservation({evidence:3}),null);
+  console.log('PASS: KEY3 wait exports the raw upper status, availability, age and state changes');
+}
 {
   const dump=taggedRun(fixtures,'CHASE_DRIVE');
   const chase=dump.trimEnd().split('\n').map(JSON.parse).filter(row=>row.type==='CHASE_DRIVE');
@@ -176,6 +194,27 @@ for(const [label,reason] of [['ORANGE_RECHECK_OK',130],['ORANGE_RECHECK_EMPTY',1
   assert(!events.some(r=>r.first_delivery&&r.trip===2&&r.target_kind===3));
 }
 console.log('PASS: orange ROI ambiguity and closed reverse decode; a viable crowded route keeps its detour');
+{
+  const rows=taggedRun(fixtures,'ROUTE_RECHECK_TIMEOUT').trimEnd().split('\n').map(JSON.parse);
+  const waiting=rows.find(r=>r.first_delivery&&r.stage===203&&r.reason===133);
+  const timeout=rows.find(r=>r.first_delivery&&r.from===203&&r.stage===201&&r.reason===136);
+  const next=rows.find(r=>r.first_delivery&&r.from===201&&r.stage===202&&r.tick>timeout?.tick);
+  assert(waiting&&timeout&&next&&waiting.target_kind===3&&next.target_kind===1);
+  assert.equal(timeout.relative_ms-waiting.relative_ms,1000);
+  assert.match(timeout.reason_name,/路线复核 1 秒超时/);
+  console.log('PASS: KEY3 203 recheck timeout and 201 reselection export to JSONL');
+}
+{
+  const rows=taggedRun(fixtures,'ROUTE_DEFER_LOOP').trimEnd().split('\n').map(JSON.parse);
+  const searching=rows.find(r=>r.first_delivery&&r.stage===210&&r.reason===121);
+  const reopened=rows.find(r=>r.first_delivery&&r.from===210&&r.stage===202&&r.reason===1);
+  assert(searching&&reopened&&reopened.tick>searching.tick);
+  assert(Math.hypot(reopened.x-searching.x,reopened.y-searching.y)>=5);
+  assert.equal(rows.filter(r=>r.type==='DECISION'&&r.reason===6).length,1);
+  assert(!rows.some(r=>r.type==='DECISION'&&r.tick>searching.tick&&r.tick<reopened.tick));
+  assert(rows.some(r=>r.type==='PLAN'&&r.stage===210&&r.next_kind===2));
+  console.log('PASS: blocked green/orange replay exports observation travel before trying targets again');
+}
 if(process.argv[3])fs.writeFileSync(process.argv[3],jsonl,'utf8');
 console.log('PASS: KEY3 binary -> version-4 JSONL, release action and 35 cm plan, KEY4 interrupts reversing');
 
@@ -361,7 +400,8 @@ for(const label of ['REVERSE_REPLAY_BLUE','REVERSE_REPLAY_GREEN']){
   const reverse=rows.find(r=>r.stage===111&&r.reason===54);
   const end=rows.find(r=>r.from===111&&r.stage===203&&r.reason===55);
   assert(begin?.relative_ms===18561&&reverse?.tick===begin.tick&&end?.tick>reverse.tick);
-  assert(rows.some(r=>r.type==='PLAN'&&r.stage===111&&r.next_kind===2&&r.tick===begin.tick));
+  assert(rows.some(r=>r.type==='PLAN'&&r.stage===111&&r.next_kind===2&&
+    r.tick>=begin.tick&&r.tick<end.tick&&r.tick-begin.tick<=250));
   assert(!rows.some(r=>r.stage===111&&r.reason===9));
   const yaw=begin.yaw*Math.PI/180;
   const distance=-(end.x-begin.x)*Math.sin(yaw)-(end.y-begin.y)*Math.cos(yaw);
@@ -374,7 +414,7 @@ for(const label of ['REVERSE_REPLAY_BLUE','REVERSE_REPLAY_GREEN']){
     fs.writeFileSync(process.env.KEY3_REVERSE_REPLAY_EXPORT+'-'+label+'.jsonl',
       rows.map(r=>JSON.stringify(r)).join('\n')+'\n','utf8');
   }
-  console.log('PASS: KEY3 '+label+' emits a reverse plan at 18.561 s and completes the 15 cm leg');
+  console.log('PASS: KEY3 '+label+' starts the reverse at 18.561 s, exports the plan and completes 15 cm');
 }
 for(const label of ['RECOVER_FOUND','RECOVER_EMPTY']){
   const dump=taggedRun(fixtures,label);
@@ -492,7 +532,8 @@ async function browser(frames,targetStage){
     const file=await download;
     const output=fs.readFileSync(await file.path(),'utf8');
     assert.match(file.suggestedFilename(),/^KEY3-权重循环-/);
-    if(targetStage===203)assert.match(output,/"type":"CHASE_DRIVE"/);
+    if(targetStage===202)assert.match(output,/"upper_observation":\{"status":"fault"/);
+    else if(targetStage===203)assert.match(output,/"type":"CHASE_DRIVE"/);
     else if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
     else assert.match(output,/已松爪，按 50 cm\/s 直退 35 cm/);
     assert.match(await page.locator('#task-state').textContent(),new RegExp('任务号 '+targetStage));
@@ -503,6 +544,10 @@ async function browser(frames,targetStage){
       assert.equal(await page.locator('#key3-plan-marker').count(),1);
       assert.equal(await page.locator('#key3-lower-diag').isVisible(),true);
       assert.match(await page.locator('#key3-lower-diag-text').textContent(),/绿块/);
+    }else if(targetStage===202){
+      const status=page.locator('#key3-upper-status');
+      await status.waitFor({state:'visible'});
+      assert.match(await status.textContent(),/上摄 #\d+ · 故障 · 帧龄 161 ms · 可用 0.*视觉链路在线/);
     }else if(targetStage===203){
       await page.locator('#key3-chase-drive summary').click();
       assert.match(await page.locator('#key3-chase-drive-text').textContent(),/任务 203 · 驱动开启/);
@@ -534,6 +579,7 @@ if(process.argv.includes('--browser')){
     await browser(fixtureFrames(fixtures,'SECOND'),204);
     await browser(fixtureFrames(fixtures,'SWING_RIGHT'),112);
     await browser(fixtureFrames(fixtures,'CHASE_DRIVE'),203);
+    await browser(fixtureFrames(fixtures,'UPPER_WAIT'),202);
 
   })().catch(e=>{console.error(e);process.exitCode=1;});
 }
