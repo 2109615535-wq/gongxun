@@ -43,6 +43,11 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <div id="key3-upper-status" class="mini" hidden></div>
 <details id="key3-lower-diag" hidden><summary>KEY3 下视明细</summary><pre id="key3-lower-diag-text"></pre></details>
 <details id="key3-chase-drive" hidden><summary>KEY3 追物底盘</summary><pre id="key3-chase-drive-text"></pre></details>
+<div id="recorded-field" hidden style="margin-top:12px">
+  <div class="controls"><button id="recorded-play">播放</button><input id="recorded-time" type="range" min="0" max="0" value="0" step="1" aria-label="回放时间" style="flex:1"><output id="recorded-clock">0.00 s</output><select id="recorded-layer" aria-label="回放地图层"><option value="sector">比赛地图</option><option value="tracks">编号地图</option></select></div>
+  <svg id="recorded-map" viewBox="0 0 360 360" role="img" aria-label="实车场地回放" style="display:block;max-width:620px;width:100%;margin:auto"></svg>
+  <div id="recorded-status" class="mini"></div><pre id="recorded-motion"></pre>
+</div>
 <div id="key2-replay" class="key2-replay" hidden><div><svg id="key2-trails" viewBox="0 0 350 280" role="img" aria-label="纯里程推算和视觉修位后轨迹"></svg><div class="mini key2-legend"><span class="key2-odom">橙线 · 纯里程推算</span><span class="key2-corrected">青线 · 视觉修位后</span></div></div><ol id="key2-steps" aria-label="回库阶段及耗时"></ol></div></div>
 </section>
 <section class="stats" aria-label="接收概况">
@@ -405,6 +410,56 @@ const VisionXY = (() => {
       connected:!!(evidence&(1<<16)),target_count:(evidence>>>17)&255,aligned:!!(evidence&2)};
   }
   function readKey2Record(kind,r){
+    if(kind===22){
+      const epoch=r.u32(),reset=r.u8(),count=r.u8(),points=[];
+      requireWire(flag(reset)&&count<=20,'回放地图记录格式错误');
+      for(let i=0;i<count;i++){
+        const track_id=r.u32(),x=r.i16()/10,y=r.i16()/10,radius=r.u16()/10,kind=r.u8(),flags=r.u8();
+        requireWire(track_id>0&&kind<=8&&flags<=3,'回放地图点格式错误');
+        points.push({track_id,kind,x,y,radius,historical:!(flags&1),review:!!(flags&2)});
+      }
+      return {type:'REPLAY_MAP',epoch,reset:!!reset,points};
+    }
+    if(kind===23){
+      const stage=r.u8(),flags=r.u8(),grip=r.i16(),x=r.i16()/10,y=r.i16()/10,yaw=r.i16()/100;
+      requireWire(isTaskStep(stage)&&flags<=3,'回放底盘记录格式错误');
+      const target_forward=r.i16()/10,target_right=r.i16()/10,target_turn=r.i16()/10;
+      const wheels=Array.from({length:4},(_,i)=>({motor:i+1,target_cm_s:r.i16()/10,
+        measured_cm_s:r.i16()/10,pwm_percent:r.u16()/10}));
+      return {type:'REPLAY_MOTION',stage,drive:!!(flags&1),heading_valid:!!(flags&2),grip,
+        x,y,yaw,target_forward,target_right,target_turn,wheels};
+    }
+    if(kind===24){
+      const frame=r.u32(),age=r.u16(),status=r.u8(),flags=r.u8(),count=r.u8(),points=[];
+      requireWire(status<=4&&flags<=15&&count<=cameraObjectCapacity,'回放上摄记录格式错误');
+      for(let id=1;id<=count;id++){
+        const kind=r.u8(),x=r.i16()/10,y=r.i16()/10,track_id=r.u32();
+        requireWire(kind>=1&&kind<=8,'回放上摄点格式错误');
+        points.push({id,kind,x,y,track_id});
+      }
+      return {type:'REPLAY_UPPER',frame,age_ms:age===65535?null:age,status,partial:!!(flags&8),points};
+    }
+    if(kind===25){
+      const frame=r.u32(),count=r.u8(),first_current=r.u8(),points=[];
+      requireWire(count<=48&&first_current<=count,'回放物资地图格式错误');
+      for(let i=0;i<count;i++){
+        const flags=r.u8(),kind=flags&127,x=r.i16()/10,y=r.i16()/10;
+        requireWire(kind>=1&&kind<=4,'回放物资点格式错误');
+        points.push({id:i+1,kind,x,y,historical:i<first_current,in_safety_zone:!!(flags&128)});
+      }
+      return {type:'REPLAY_SECTOR',frame,points};
+    }
+    if(kind===26){
+      const track_id=r.u32(),epoch=r.u32(),x=r.f32(),y=r.f32(),target_kind=r.u8(),locked=r.u8();
+      requireWire(target_kind<=3&&flag(locked)&&r.u16()===0,'回放目标锁定格式错误');
+      return {type:'REPLAY_TARGET',track_id,epoch,x,y,target_kind,locked:!!locked};
+    }
+    if(kind===27){
+      const data={type:'BLACK_REVIEW',frame:r.u32(),x:r.f32(),y:r.f32(),bearing:r.f32(),range:r.f32(),
+        hit_x:r.f32(),hit_y:r.f32(),hit_bearing:r.f32(),result:r.u8(),slot:r.u8()};
+      requireWire(data.result<=4&&data.slot<=cameraObjectCapacity&&r.u16()===0,'黑块原位复看格式错误');
+      return data;
+    }
     if(kind===21){
       const target_turn_deg_s=r.f32(),target_forward_cm_s=r.i16()/10;
       const target=Array.from({length:4},()=>r.i16()/10);
@@ -469,6 +524,8 @@ const VisionXY = (() => {
       const data={type:{8:'START',9:'FIRST',10:'END'}[kind],first_delivery:true};
       for(const k of 'from stage reason outcome source stop_source team substage route cargo evidence upper_frame lower_frame upper_age_ms lower_age_ms dock_age_ms origin release_state dock_frame'.split(' '))data[k]=r.u32();
       for(const k of 'x y yaw green_x green_y blue_right blue_forward dock_error vision_bearing'.split(' '))data[k]=r.f32();
+      const block_kind=(data.evidence>>>25)&15;
+      if(block_kind)Object.assign(data,{block_kind,block_right:data.blue_right,block_forward:data.blue_forward});
       const tail=r.view.byteLength-r.offset;
       if(tail===4||tail===8){
         for(const k of ['trip','target_kind','zone_kind'])data[k]=r.u8();
@@ -599,7 +656,10 @@ const VisionXY = (() => {
           buffered_count=r.u16(),flags=r.u8(),schema_version=r.u8();
         requireWire(flags<=2&&(schema_version===1||schema_version===2||schema_version===3)&&dropped<=next_seq&&buffered_count<=next_seq&&
           (session_id>0||(!next_seq&&!flags)),'无效 KEY2 会话头');
-        return {boot_id,session_id,next_seq,dropped,start_tick,end_tick,buffered_count,active:flags===1,sealed:flags===2,schema_version};
+        const acked=r.offset<r.view.byteLength?r.u32():null;
+        requireWire(acked===null||(schema_version===3&&acked<=next_seq),'无效日志回执游标');
+        return {boot_id,session_id,next_seq,dropped,start_tick,end_tick,buffered_count,active:flags===1,sealed:flags===2,
+          schema_version,...(acked===null?{}:{stream_ack:acked})};
       }
       case 13:{
         const boot_id=r.u32(),session_id=r.u32(),request_start=r.u32(),scan_next=r.u32(),count=r.u8(),records=[],record_errors=[];
@@ -1227,7 +1287,14 @@ const VisionXY = (() => {
     }
     restore(saved){
       for(const item of saved){
-        if(!item?.meta?.boot_id||!item.meta.session_id||!Array.isArray(item.records)||this.runs.has(item.key))continue;
+        if(!item?.meta?.boot_id||!item.meta.session_id||!Array.isArray(item.records))continue;
+        const current=this.runs.get(item.key);
+        if(current){
+          for(const r of item.records)if(!current.records.has(r.seq))current.records.set(r.seq,r);
+          current.scanned=Math.max(current.scanned,item.scanned??0);
+          this.changed(current);
+          continue;
+        }
         this.runs.set(item.key,{...item,records:new Map(item.records.map(r=>[r.seq,r])),revision:0});
         this.revision++;
       }
@@ -1283,6 +1350,38 @@ const VisionXY = (() => {
       }
     }
     return {timeline,corrected,odometry,fixes};
+  }
+
+  function recordedFieldAt(records,startTick,time){
+    const tracks=new Map(),trail=[];
+    let epoch=null,pose=null,motion=null,sector=null,upper=null,plan=null,stage=null,lower=null;
+    let target=null,decision=null,black=null,expected=0,missing=false,next=null,breakTrail=false;
+    const at=r=>(r.tick-startTick)>>>0;
+    for(const r of records){
+      if(at(r)>time){if(!next)next=r;continue;}
+      if(r.seq!==expected){missing=true;breakTrail=true;}
+      expected=r.seq+1;
+      if(r.first_delivery){stage=r;pose=r;}
+      if(r.type==='REPLAY_MAP'){
+        if(r.reset||epoch!==r.epoch){tracks.clear();epoch=r.epoch;}
+        for(const p of r.points)if(p.kind)tracks.set(p.track_id,p);else tracks.delete(p.track_id);
+      }else if(r.type==='REPLAY_MOTION'){
+        motion=pose=r;trail.push({x:r.x,y:r.y,breakTrail});breakTrail=false;
+      }else if(r.type==='NAV'){pose=r;}
+      else if(r.type==='REPLAY_SECTOR')sector=r;
+      else if(r.type==='REPLAY_UPPER')upper=r;
+      else if(r.type==='REPLAY_TARGET')target=r;
+      else if(r.type==='PLAN')plan=r.next_kind?r:null;
+      else if(r.type==='DECISION'||r.type==='BLOCK_OPTIONS')decision=r;
+      else if(r.type==='LOWER_DIAG'){
+        lower=lower?.seq===r.seq-1&&lower.tick===r.tick&&lower.reason===r.reason&&
+          lower.latest.frame_id===r.latest.frame_id?{...r,frames:[...lower.frames,...r.frames]}:r;
+      }
+      else if(r.type==='BLACK_REVIEW')black=r;
+    }
+    if(next?.seq>expected)missing=true;
+    const visibleUpper=upper&&(upper.age_ms??Infinity)+time-at(upper)<=400?upper.points:[];
+    return {tracks:[...tracks.values()],trail,pose,motion,sector,upper:visibleUpper,plan,stage,lower,target,decision,black,missing};
   }
   function key2Jsonl(sessions,run){
     const records=sessions.records(run),summary=sessions.summary(run,records);
@@ -1351,7 +1450,7 @@ const VisionXY = (() => {
       ...summary,timeline:details.timeline,odometry:details.odometry,corrected:details.corrected,fixes:details.fixes}]
       .map(row=>JSON.stringify(row)).join('\n')+'\n';
   }
-  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons,key3UpperObservation};
+  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons,key3UpperObservation,recordedFieldAt};
 })();
 if(typeof module!=='undefined')module.exports=VisionXY;
 if(typeof document!=='undefined') {
@@ -1366,10 +1465,10 @@ if(typeof document!=='undefined') {
   const history=new VisionXY.PositionHistory(),taskHistory=new VisionXY.TaskHistory(),eventHistory=new VisionXY.EventHistory();
   const fieldHistory=new VisionXY.FieldHistory();
   const mapMemory=new VisionXY.MapMemory(),mapTransfer=new VisionXY.MapTransfer();
-  const key2Runs=new VisionXY.Key2Runs(),key2Saved=new Map();
+  const key2Runs=new VisionXY.Key2Runs(),key2Saved=new Map(),key2Durable=new Map();
   let key2Db=null,key2Saving=false,key2SaveAt=0,key2Selected='',key2Pinned=false,key2ListKey='',key2RenderKey='',key2AutoKey='';
   let key2MetaSeen=false,key2MetaAt=-Infinity,key2Read=null,key2ReadAt=0,key2ReplyAt=-Infinity;
-  let key2ReadFailure=null,key2QuietRequested=false;
+  let key2ReadFailure=null,key2QuietRequested=false,key2AckAt=-Infinity;
   let headingMeta=null,headingRecords=[],headingExported=false,headingReadAt=-Infinity,headingPollAt=-Infinity;
   let headingPendingUntil=0;
   let transport=null,packetClock=new VisionXY.PacketClock(),binaryCrcErrors=0;
@@ -1390,26 +1489,33 @@ if(typeof document!=='undefined') {
         const rows=key2Db.transaction('runs').objectStore('runs').getAll();
         rows.onsuccess=()=>{
           key2Runs.restore(rows.result);
-          for(const row of rows.result)if(key2Runs.runs.get(row.key)?.revision===0)key2Saved.set(row.key,0);
+          for(const row of rows.result){
+            if(key2Runs.runs.get(row.key)?.revision===0)key2Saved.set(row.key,0);
+            key2Durable.set(row.key,Math.max(key2Durable.get(row.key)??0,row.durable_next??0));
+          }
         };
         rows.onerror=()=>key2Storage('读取浏览器归档失败，请手动导出 JSONL。');
       };
     }catch(e){key2Storage('浏览器本地归档不可用，请手动导出 JSONL。');}
   }
   function saveKey2Runs(now){
-    if(!key2Db||key2Saving||now-key2SaveAt<800)return;
+    if(!key2Db||key2Saving||now-key2SaveAt<500)return;
     const dirty=[...key2Runs.runs.values()].filter(run=>key2Saved.get(run.key)!==run.revision);
     if(!dirty.length)return;
     key2Saving=true;key2SaveAt=now;
     try{
-      const tx=key2Db.transaction('runs','readwrite'),store=tx.objectStore('runs');
-      const revisions=dirty.map(run=>[run.key,run.revision]);
+      const tx=key2Db.transaction('runs','readwrite',{durability:'strict'}),store=tx.objectStore('runs');
+      const saved=dirty.map(run=>({...key2Runs.save(run),durable_next:key2Runs.nextRead(run)}));
+      const revisions=dirty.map((run,i)=>[run.key,run.revision,saved[i].durable_next]);
       tx.oncomplete=()=>{
-        for(const [key,revision] of revisions)key2Saved.set(key,revision);
+        for(const [key,revision,next] of revisions){
+          key2Saved.set(key,revision);
+          key2Durable.set(key,Math.max(key2Durable.get(key)??0,next));
+        }
         key2Saving=false;key2Storage('');
       };
       tx.onabort=()=>{key2Saving=false;key2Storage('浏览器归档写入失败，请手动导出 JSONL。');};
-      for(const run of dirty)store.put(key2Runs.save(run));
+      for(const run of saved)store.put(run);
     }catch(e){key2Saving=false;key2Storage('浏览器归档写入失败，请手动导出 JSONL。');}
   }
   function downloadKey2(run){
@@ -1429,6 +1535,93 @@ if(typeof document!=='undefined') {
     const run=key2Runs.runs.get(key2Selected);
     if(run)downloadKey2(run);
   });
+  let recordedRun=null,recordedRecords=[],recordedRevision=-1,recordedKey='';
+  let recordedPlaying=false,recordedFollow=true,recordedAt=0,recordedLast=0;
+  const recordedSlider=$('recorded-time');
+  recordedSlider.addEventListener('input',()=>{
+    recordedPlaying=recordedFollow=false;recordedAt=Number(recordedSlider.value);recordedKey='';
+  });
+  $('recorded-play').addEventListener('click',()=>{
+    recordedFollow=false;recordedPlaying=!recordedPlaying;
+    if(recordedPlaying&&recordedAt>=Number(recordedSlider.max))recordedAt=0;
+    recordedLast=performance.now();recordedKey='';
+  });
+  function renderRecordedField(now){
+    const run=key2Runs.runs.get(key2Selected);
+    if(run!==recordedRun){
+      recordedRun=run;recordedRevision=-1;
+      recordedPlaying=false;recordedFollow=!!run?.meta.active;recordedAt=0;
+    }
+    if(run?.revision!==recordedRevision){
+      recordedRecords=run?key2Runs.records(run):[];recordedRevision=run?.revision;recordedKey='';
+    }
+    const ready=recordedRecords.some(r=>r.type==='REPLAY_MOTION');
+    $('recorded-field').hidden=!ready;
+    if(!ready)return;
+    const duration=((run.meta.sealed?run.meta.end_tick:recordedRecords.at(-1).tick)-run.meta.start_tick)>>>0;
+    if(recordedFollow)recordedAt=duration;
+    else if(recordedPlaying){
+      recordedAt=Math.min(duration,recordedAt+now-recordedLast);
+      if(recordedAt>=duration)recordedPlaying=false;
+    }
+    recordedLast=now;
+    const time=Math.max(0,Math.min(Math.round(recordedAt),duration)),layer=$('recorded-layer').value;
+    const key=[time,layer,recordedPlaying].join('/');
+    if(key===recordedKey)return;
+    recordedKey=key;recordedSlider.max=duration;recordedSlider.value=time;
+    set('recorded-clock',(time/1000).toFixed(2)+' / '+(duration/1000).toFixed(2)+' s');
+    set('recorded-play',recordedPlaying?'暂停':'播放');
+    const scene=VisionXY.recordedFieldAt(recordedRecords,run.meta.start_tick,time),px=x=>30+x,py=y=>330-y;
+    const {svg:arena,label}=fieldArena(px,py,'recorded-clip');
+    const sector=layer==='sector'&&scene.sector;
+    const points=sector?[...scene.tracks.filter(p=>p.kind>4),...sector.points.map(p=>({...p,sector:true}))]:scene.tracks;
+    let svg=arena+'<g clip-path="url(#recorded-clip)">';
+    if(scene.trail.length)svg+='<path d="'+scene.trail.map((p,i)=>(i&&!p.breakTrail?'L':'M')+px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="#6ad0c7" stroke-opacity=".55" stroke-width="1"/>';
+    if(scene.plan){
+      const {next,goal,next_kind}=scene.plan,path=[...(scene.pose?[scene.pose]:[]),next];
+      if(next_kind===2&&(next.x!==goal.x||next.y!==goal.y))path.push(goal);
+      svg+='<polyline points="'+path.map(p=>px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="#ffca81" stroke-dasharray="3 2"/>';
+      svg+=label(next.x,next.y,planLabels[next_kind],'#ffca81',5);
+    }
+    for(const p of points){
+      const color=VisionXY.targetStyle(p.kind);
+      svg+='<circle cx="'+px(p.x)+'" cy="'+py(p.y)+'" r="2.5" fill="'+color.fill+'" stroke="'+color.stroke+'" opacity="'+(p.historical?.55:1)+'"/>';
+      svg+=label(p.x,p.y+5,VisionXY.targetLabel(p)+' '+p.x.toFixed(1)+','+p.y.toFixed(1),color.text,4.5);
+    }
+    for(const p of scene.upper){
+      if(sector&&p.kind<=4)continue;
+      const color=VisionXY.targetStyle(p.kind).stroke;
+      svg+='<path d="M'+(px(p.x)-1.5)+' '+py(p.y)+'h3 M'+px(p.x)+' '+(py(p.y)-1.5)+'v3" stroke="'+color+'" stroke-width=".8"/>';
+    }
+    if(scene.pose){
+      const p=scene.pose;
+      svg+='<g transform="translate('+px(p.x)+' '+py(p.y)+') rotate('+p.yaw+')"><path d="M0 -8L-5 5L0 2L5 5Z" fill="#7be1d6" stroke="#d7fffa" stroke-width=".6"/></g>';
+    }
+    $('recorded-map').innerHTML=svg+'</g>';
+    const s=scene.stage,m=scene.motion,lines=[];
+    set('recorded-status',(scene.missing?'记录有缺口，地图可能不完整 · ':'')+
+      (s?'第 '+s.trip+' 趟 · '+s.stage+' '+VisionXY.taskName({step:s.stage})+' · '+VisionXY.firstReasons[s.reason]:'等待首条任务记录'),
+      scene.missing?'warn':'');
+    if(scene.target){const t=scene.target;lines.push((t.locked?'已锁定 ':'目标 ')+(VisionXY.kinds[t.target_kind]??'—')+
+      (t.track_id?' #'+t.track_id:'')+' @ '+t.x.toFixed(1)+','+t.y.toFixed(1)+' cm');}
+    if(s?.block_kind)lines.push('判挡 '+VisionXY.kinds[s.block_kind]+' · 车体右/前 '+s.block_right.toFixed(1)+' / '+s.block_forward.toFixed(1)+' cm');
+    if(scene.decision?.type==='BLOCK_OPTIONS')lines.push('最近避让决策 '+(scene.decision.option_name??'')+
+      ' · A/B/C/D 分/秒 '+scene.decision.weights.map(x=>x.toFixed(2)).join(' / '));
+    else if(scene.decision)lines.push('最近选物分/秒 '+scene.decision.old_weight.toFixed(2)+' → '+scene.decision.new_weight.toFixed(2));
+    if(m){
+      lines.push('夹爪指令 '+m.grip+'° · 驱动'+(m.drive?'开启':'关闭')+' · 前进/横移/转向 '+m.target_forward+' / '+m.target_right+' / '+m.target_turn);
+      lines.push(m.wheels.map(w=>'M'+w.motor+' '+w.target_cm_s+'→'+w.measured_cm_s+' cm/s · '+w.pwm_percent+'%').join('  |  '));
+    }
+    if(scene.lower){
+      lines.push('下视近帧 · '+scene.lower.frames.map(f=>'#'+f.frame_id+' '+f.vote_name+' ['+
+        f.objects.filter(o=>o.in_roi).map(o=>o.kind_name).join('、')+']').join(' · '));
+    }
+    if(scene.black){
+      const b=scene.black,reason=['原位已清','原位超出视野','原位附近仍有黑块','同方位黑块无坐标','黑块无方位'][b.result];
+      lines.push('最近黑块复看 #'+b.frame+' · '+reason+(b.result===2?' @ '+b.hit_x.toFixed(1)+','+b.hit_y.toFixed(1)+' cm':''));
+    }
+    set('recorded-motion',lines.join('\n'));
+  }
   function key2Plot(details){
     const svg=$('key2-trails'),points=details.corrected.concat(details.odometry);
     if(!points.length){svg.textContent='';return;}
@@ -1519,6 +1712,7 @@ if(typeof document!=='undefined') {
     const lastFixText=lastFix?' · 最近修位帧 '+lastFix.frame+'，ΔX '+lastFix.dx_cm.toFixed(1)+' / ΔY '+lastFix.dy_cm.toFixed(1)+' cm':'';
     set('key2-state',status,summary.complete?'good':!haveLink||run.unavailable||(!run.meta.active&&!repairing)?'warn':'');
     set('key2-detail','已收 '+summary.records+' / '+summary.expected_records+' 条 · 主控丢弃 '+summary.mcu_dropped+
+      (run.meta.stream_ack===undefined?'':' · 已存盘 '+(key2Durable.get(run.key)??0)+' · 主控待移交 '+run.meta.buffered_count)+
       ' · 无线序号缺口 '+summary.uart5_sequence_gap_packets+lastFixText+terminalText+scanText+
       (gaps.length?' · 缺记录序号 '+gaps.slice(0,8).join('、')+(gaps.length>8?' 等':''):'')+
       (summary.read_errors?' · 补读跳过 '+summary.read_errors.length+' 条，最近 #'+summary.read_errors.at(-1).seq+' '+summary.read_errors.at(-1).reason:''));
@@ -1793,7 +1987,7 @@ if(typeof document!=='undefined') {
         const run=key2Runs.meta(data);
         if(key2Runs.current!==previous){
           key2Read=null;key2ReadAt=0;
-          key2ReadFailure=null;
+          key2ReadFailure=null;key2AckAt=-Infinity;
           if(run&&!key2Pinned)key2Selected=run.key;
         }
         break;
@@ -2112,6 +2306,8 @@ if(typeof document!=='undefined') {
     if((!binaryInfo||!binaryControl)&&now-requestedInfoAt>=1500&&sendQuery('GET\n'))requestedInfoAt=now;
     const key2Capable=!!(binaryInfo?.capabilities&0x20)||key2MetaSeen;
     if(key2Capable&&serviceKey2(now))return;
+    const stream=key2Runs.runs.get(key2Runs.current)?.meta;
+    if(stream?.stream_ack!==undefined&&(stream.active||stream.sealed&&stream.stream_ack<stream.next_seq))return;
     if(serviceHeading(now))return;
     if(binaryInfo?.capabilities&0x40 || mapMemory.sector){
       if((needsMap||!mapMemory.sector)&&now-requestedMapAt>=1000&&sendQuery('MSEC\n')){
@@ -2150,7 +2346,8 @@ if(typeof document!=='undefined') {
   function noteKey2ReadFailure(run,seq,reason){
     if(key2ReadFailure?.seq!==seq)key2ReadFailure={seq,count:0};
     if(++key2ReadFailure.count>=3){
-      key2Runs.skipUnreadable(run,seq,reason);
+      if(run.meta.stream_ack===undefined)key2Runs.skipUnreadable(run,seq,reason);
+      else key2Storage('序号 '+seq+' 尚未读好，主控保留该段 '+reason);
       key2ReadFailure=null;
     }
   }
@@ -2163,17 +2360,25 @@ if(typeof document!=='undefined') {
     }
     const start=run?key2Runs.nextRead(run):0;
     const pending=run&&!run.unavailable&&start<run.meta.next_seq;
+    const stream=run?.meta.stream_ack!==undefined;
+    if(stream&&now-key2AckAt>=350){
+      const saved=Math.min(run.meta.next_seq,key2Durable.get(run.key)??0);
+      if(saved>run.meta.stream_ack&&sendQuery('KACK,'+run.meta.boot_id+','+run.meta.session_id+','+saved+'\n')){
+        key2AckAt=now;
+        return true;
+      }
+    }
     if(!pending&&key2QuietRequested&&sendQuery('KRESUME\n')){
       key2QuietRequested=false;
       return true;
     }
-    const pollMs=run?.meta.active?950:1850;
+    const pollMs=stream?1250:run?.meta.active?950:1850;
     if(now-key2MetaAt>=pollMs){
       const nonce=crypto.getRandomValues(new Uint32Array(1))[0]||1;
       if(sendQuery('KRUN?,'+nonce+'\n')){key2MetaAt=now;return true;}
     }
     if(!pending||key2Read||now<key2ReadAt)return false;
-    const quiet=run.meta.sealed&&!!(binaryInfo?.capabilities&0x200);
+    const quiet=!stream&&run.meta.sealed&&!!(binaryInfo?.capabilities&0x200);
     if(!sendQuery((quiet?'KREADQ,':'KREAD,')+run.meta.boot_id+','+run.meta.session_id+','+start+'\n'))return false;
     if(quiet)key2QuietRequested=true;
     key2Read={start,at:now};key2ReadAt=now+100;
@@ -2216,16 +2421,8 @@ if(typeof document!=='undefined') {
     }
     return lastPlan?.next_kind&&lastPlan.stage===mission.step?{...lastPlan,sealed:run.meta.sealed}:null;
   }
-  function drawField(){
-    const now=performance.now(),active=mode==='live'||mode==='demo',d=fieldHistory.display(snapshot,now,now-received,active),f=d.field||mapMemory.field;
-    const hasMap=mapMemory.epoch!==null,rawField=snapshot?.wire_version>=8;
-    const sector=mapMemory.sector,sectorMode=!!sector||!!(binaryInfo?.capabilities&0x40);
-    const remembered=mapMemory.display(now,active);
-    const points=transport==='binary'&&!binaryInfo&&!sector?[]:sectorMode?[...remembered.filter(p=>p.kind>4),...(sector?.points??[]).map(p=>({...p,sector:true,
-      radius:null,historical:p.historical||!active||now-mapMemory.sectorReceived>400}))]:hasMap?remembered:rawField?[]:d.points;
-    const px=x=>30+x,py=y=>330-y;
-    const im=VisionXY.imuStatus(snapshot,now-received,wireMs,mode==='live'||mode==='demo');
-    let svg='<defs><clipPath id="field-clip"><rect x="30" y="30" width="300" height="300"/></clipPath></defs>';
+  function fieldArena(px,py,clipId){
+    let svg='<defs><clipPath id="'+clipId+'"><rect x="30" y="30" width="300" height="300"/></clipPath></defs>';
     const rect=(x,y,w,h,color,stroke='#53656d')=>'<rect x="'+px(x)+'" y="'+py(y+h)+'" width="'+w+'" height="'+h+'" fill="'+color+'" stroke="'+stroke+'" stroke-width="0.6"/>';
     const label=(x,y,text,color='#adc1c8',size=6)=>'<text x="'+px(x)+'" y="'+py(y)+'" fill="'+color+'" font-size="'+size+'" text-anchor="middle">'+text+'</text>';
     svg+=rect(0,0,300,300,'#142126');
@@ -2237,6 +2434,18 @@ if(typeof document!=='undefined') {
     for(const edge of [0,270])for(const y of [35,46,57,237,248,259])svg+=rect(edge,y,30,6,'#25323a');
     for(const edge of [0,270])for(const x of [35,46,57,237,248,259])svg+=rect(x,edge,6,30,'#25323a');
     svg+=label(150,150,'场地中心',undefined,5)+label(150,-23,'X / cm →')+label(0,310,'Y / cm ↑');
+    return {svg,label};
+  }
+  function drawField(){
+    const now=performance.now(),active=mode==='live'||mode==='demo',d=fieldHistory.display(snapshot,now,now-received,active),f=d.field||mapMemory.field;
+    const hasMap=mapMemory.epoch!==null,rawField=snapshot?.wire_version>=8;
+    const sector=mapMemory.sector,sectorMode=!!sector||!!(binaryInfo?.capabilities&0x40);
+    const remembered=mapMemory.display(now,active);
+    const points=transport==='binary'&&!binaryInfo&&!sector?[]:sectorMode?[...remembered.filter(p=>p.kind>4),...(sector?.points??[]).map(p=>({...p,sector:true,
+      radius:null,historical:p.historical||!active||now-mapMemory.sectorReceived>400}))]:hasMap?remembered:rawField?[]:d.points;
+    const px=x=>30+x,py=y=>330-y,{svg:arena,label}=fieldArena(px,py,'field-clip');
+    const im=VisionXY.imuStatus(snapshot,now-received,wireMs,mode==='live'||mode==='demo');
+    let svg=arena;
     svg+='<g clip-path="url(#field-clip)">';
     if(d.trail.length)svg+='<polyline points="'+d.trail.map(p=>px(p.x)+','+py(p.y)).join(' ')+'" fill="none" stroke="#6ad0c7" stroke-opacity="0.55" stroke-width="1"/>';
     const plan=firstPlan();
@@ -2343,7 +2552,7 @@ if(typeof document!=='undefined') {
       '（0x'+resetFlags.toString(16).toUpperCase().padStart(8,'0')+'）';
     set('reset-status','主控复位标志：'+resetText);
     const now=performance.now();
-    serviceQueries(now);saveKey2Runs(now);renderKey2();renderHeading(now);
+    serviceQueries(now);saveKey2Runs(now);renderKey2();renderRecordedField(now);renderHeading(now);
     set('source-value',demo?'演示数据':live?'实时串口':mode==='connecting'?'选择串口中':'等待连接',demo?'warn':live?'good':'');
     set('source-detail',demo?'合成数据 · 非实车':'UART5 · 115200 · 8N1'+(live&&transport==='binary'?' · 二进制 v1':live&&transport==='legacy'?' · 旧版文本':''));
     $('mode-badge').lastElementChild.textContent=demo?'演示模式':(controlReady()?'双向控制':'遥测监视');$('mode-badge').classList.toggle('warn',demo);

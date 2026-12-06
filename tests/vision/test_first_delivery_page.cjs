@@ -75,6 +75,31 @@ expectGripWait(rows,1,104,106);
   assert.deepEqual(frames.map(frame=>frame.objects.length),[24,24,24]);
   assert(frames.every(frame=>frame.in_window&&frame.vote===2));
 }
+{
+  const packets=fixtureFrames(fixtures,'REPLAY_SCENE').map(f=>f.packet);
+  const sessions=new V.Key2Runs(),sample=sessions.meta(packets[0].data);
+  assert.equal(sample.meta.stream_ack,0);
+  for(const p of packets.slice(1))sessions.chunk(p.data);
+  assert(sessions.summary(sample).complete);
+  const records=sessions.records(sample),time=r=>(r.tick-sample.meta.start_tick)>>>0;
+  const motions=records.filter(r=>r.type==='REPLAY_MOTION');
+  assert.equal(motions.length,3);
+  assert(!motions[2].drive);
+  const before=V.recordedFieldAt(records,sample.meta.start_tick,time(motions[0]));
+  assert.deepEqual(Array.from(before.tracks,p=>p.track_id),[42,71]);
+  assert.equal(before.pose.x,150);
+  assert.equal(before.upper[0].kind,3);
+  assert.equal(before.sector.points[0].x,156);
+  const after=V.recordedFieldAt(records,sample.meta.start_tick,time(motions[1]));
+  assert.deepEqual(Array.from(after.tracks,p=>p.track_id),[42]);
+  assert.equal(after.tracks[0].x,124);
+  assert.equal(after.pose.yaw,20);
+  assert.equal(after.upper.length,0);
+  assert.equal(after.sector.points.length,0);
+  const incomplete=records.filter(r=>r.seq!==motions[0].seq);
+  assert(V.recordedFieldAt(incomplete,sample.meta.start_tick,time(motions[1])).missing);
+  console.log('PASS: timestamped map replay reconstructs add, move, delete, pose and live upper overlay');
+}
 const plans=rows.filter(row=>row.type==='PLAN');
 assert(plans.some(row=>row.stage===103&&row.next_kind===1));
 assert(plans.some(row=>row.stage===106&&row.next_kind===3&&

@@ -2762,6 +2762,76 @@ static void fd_lower_cargo(const VisionKind *kinds,unsigned count)
     }
 }
 
+static FdPoint fd_lock_weighted_target(VisionKind kind)
+{
+    const float yaw=yard_yaw();
+    const FdPoint goal=fd_weighted_chase(kind,yaw,60);
+    fd_test_pose(goal.x,goal.y-28*outward(),yaw);
+    fd_camera(&vision.upper,1);
+    fd_item(&vision.upper,0,kind,goal.x,goal.y,0);
+    fd_camera(&vision.lower,0);
+    move();
+    assert(step==203 && mission.pickup_locked && body_motion.target_forward==TASK_DEFAULT_SPEED_CM_S);
+    return goal;
+}
+
+static void fd_locked_bypass_keeps_goal(void)
+{
+    const FdPoint goal=fd_lock_weighted_target(VISION_GREEN);
+    const FdPoint here=fd_car();
+    fd_test_pose(here.x,here.y,yard_yaw());
+    fd_camera(&vision.upper,3);
+    fd_item(&vision.upper,0,VISION_GREEN,goal.x,goal.y,0);
+    fd_scene_item(1,VISION_BLUE,0,14);
+    fd_scene_item(2,VISION_ORANGE,23,42);
+    fd_camera(&vision.lower,0);
+    mission.now=tick; fd_upper(); first_delivery_observe_lower();
+    {
+        const FdChoice alternative=fd_best_from(0,here,0,NULL);
+        const FdChoice current=fd_score(VISION_GREEN,goal,2,&vision.upper.objects[0]);
+        assert(alternative.kind==VISION_ORANGE && alternative.weight>current.weight);
+        /* Restore the new-frame edge for the normal KEY3 entry. */
+        mission.upper_seen=0;
+    }
+    move();
+    assert(step==203 && mission.pickup_locked && mission.target_kind==VISION_GREEN &&
+           mission.encounter.action==FD_BYPASS && mission.plan.kind==FD_NEXT_POINT && Motor_DriveEnabled());
+    assert(!mission.seen_alternative);
+    puts("PASS: locked green takes the available detour while higher-value orange is visible");
+}
+
+static void fd_bypass_mouth_priority(VisionKind extra,uint8_t locked)
+{
+    const FdPoint goal=fd_lock_weighted_target(VISION_BLACK);
+    const FdPoint here=fd_car();
+    const VisionKind mouth[]={VISION_BLACK,extra};
+    mission.pickup_locked=locked;
+    mission.encounter.action=FD_BYPASS;
+    mission.encounter.via=fd_at(here,field_map.robot.yaw,14,12);
+    fd_test_pose(here.x,here.y,yard_yaw());
+    fd_camera(&vision.upper,2);
+    fd_item(&vision.upper,0,VISION_BLACK,goal.x,goal.y,0);
+    fd_scene_item(1,VISION_ORANGE,23,32);
+    fd_lower_cargo(mouth,extra==VISION_NONE?1U:2U);
+    move();
+    assert(mission.target_kind==VISION_BLACK);
+    if (extra!=VISION_NONE) {
+        assert(step==111 && !mission.grip_pending && servo_angle==FD_EMPTY_CLAW_DEG);
+        assert(mission.mouth_reverse.cause==(extra==VISION_BLUE?FD_BLUE_MOUTH:FD_MOUTH_MULTIPLE));
+        assert(mission.encounter.action==FD_NO_OPTION);
+    } else {
+        assert(step==204 && mission.reason==FD_VERIFY_LOAD && mission.pickup_locked &&
+               mission.encounter.action==FD_NO_OPTION);
+        move();
+        assert(step==204 && mission.grip_pending && servo_angle==SERVO_BLACK_GRIP_DEG);
+        fd_wait_for_grip_recheck();
+        fd_black_review_frame(goal,VISION_NONE,0);
+        assert(step==206 && mission.loaded && task_info.held_kind==VISION_BLACK);
+    }
+    printf("PASS: bypass with current black in ROI and extra kind=%u ends in step %u\n",
+           (unsigned)extra,(unsigned)step);
+}
+
 static void fd_legal_material_load(VisionKind target,unsigned count,uint8_t mixed)
 {
     const float yaw=yard_yaw();
@@ -3095,6 +3165,97 @@ static void fd_chase_drive_log(void)
     puts("PASS: KEY3 103/203 drive snapshots include signed encoder speeds, applied speed targets and timer PWM at 500 ms cadence");
 }
 
+static void fd_recorded_scene(void)
+{
+    uint32_t start;
+    fd_fixture();
+    field_map.track_count=2;
+    field_tracks[0]=(FieldTrack){.id=42,.x=123,.y=168,.kind=VISION_GREEN,.visible=1};
+    field_tracks[1]=(FieldTrack){.id=71,.x=107,.y=183,.kind=VISION_BLACK,.visible=1};
+    fd_test_pose(150,145,0);
+    fd_camera(&vision.upper,1);
+    vision.upper.objects[0]=(VisionObject){.kind=VISION_ORANGE};
+    field_map.aligned=field_map.count=1;
+    field_map.frame=vision.upper.frame_id;
+    field_map.points[0]=(FieldPoint){156,178,4,0,1};
+    field_material_map=(FieldMaterialMap){.count=1,.observed=1,.frame=field_map.frame,.captured_ms=tick};
+    field_material_map.points[0]=(FieldMaterial){156,178,VISION_ORANGE,0,0};
+    start=tick;
+    record_replay_motion(tick,false); record_replay_scene(tick);
+    field_map.track_count=1;
+    field_tracks[0].x=124;
+    tick+=250; fd_test_pose(153,152,20);
+    fd_camera(&vision.upper,0);
+    field_material_map.count=0;
+    record_replay_motion(tick,false); record_replay_scene(tick);
+    assert(tick-start>=250U && hui_log.dropped==0);
+    key_press(key4_Pin);
+    fd_wire_log("REPLAY_SCENE");
+    puts("PASS: map snapshot, track move/delete, upper overlay and two measured poses");
+}
+
+static void fd_stream_reclaim(void)
+{
+    uint32_t start,next_event,next_read,next_save,cursor=0,lost=0,max_backlog=0;
+    const uint32_t boot=14420;
+    char request[96];
+    WireFrame frame;
+    fd_fixture();
+    hui_log.boot=boot;
+    reset_wire();
+    start=next_event=next_read=next_save=tick;
+    snprintf(request,sizeof(request),"KACK,%lu,%lu,1\n",
+             (unsigned long)boot,(unsigned long)hui_log.session);
+    command(request);
+    assert(!hui_log.head && !hui_log.saved_seq); /* Cursor never sent so far. */
+    while (tick-start<190000U) {
+        unsigned offset=0;
+        if (hui_log.active && tick-start>=180000U) key_press(key4_Pin);
+        if (hui_log.active && (int32_t)(tick-next_event)>=0) {
+            mission.now=tick;
+            fd_record(FIRST_LOG_CHANGE,mission.stage);
+            next_event+=100U;
+        }
+        if (cursor>hui_log.saved_seq && (int32_t)(tick-next_save)>=0) {
+            snprintf(request,sizeof(request),"KACK,%lu,%lu,%lu\n",
+                     (unsigned long)boot,(unsigned long)hui_log.session,(unsigned long)cursor);
+            command(request);
+            next_save=tick+450U;
+        }
+        if (!hui_log.active && hui_log.saved_seq==hui_log.seq) break;
+        if (!hui_log.read_pending && cursor<hui_log.seq && (int32_t)(tick-next_read)>=0) {
+            snprintf(request,sizeof(request),"KREAD,%lu,%lu,%lu\n",
+                     (unsigned long)boot,(unsigned long)hui_log.session,(unsigned long)cursor);
+            command(request);
+            next_read=tick+100U;
+        }
+        faraway_report(); drain();
+        while (wire_next(wire,wire_size,&offset,&frame)) {
+            unsigned i,pos=HUI_CHUNK_HEADER;
+            assert(frame.type!=U5_LIVE);
+            if (frame.type==U5_KEY2_META) {
+                assert(frame.length==32U && wire_u32(frame.payload+28)==hui_log.saved_seq);
+            }
+            if (frame.type!=U5_KEY2_CHUNK) continue;
+            assert(wire_u32(frame.payload+8)==cursor);
+            if (!lost && cursor>=12U) { lost=1; continue; } /* No disk save or ACK for this packet. */
+            for (i=0;i<frame.payload[16];++i) {
+                assert(wire_u32(frame.payload+pos)==cursor++);
+                pos+=HUI_LOG_HEADER+frame.payload[pos+9U];
+            }
+            assert(pos==frame.length && cursor==wire_u32(frame.payload+12));
+        }
+        wire_size=0;
+        if (hui_log.used-hui_log.head>max_backlog) max_backlog=hui_log.used-hui_log.head;
+        tick+=5U;
+    }
+    assert(lost && hui_log.sealed && !hui_log.dropped && cursor==hui_log.seq);
+    assert(hui_log.saved_seq==hui_log.seq && hui_log.head==hui_log.used && !hui_log.records);
+    assert(hui_log.used>HUI_LOG_BYTES && max_backlog<HUI_LOG_BYTES);
+    printf("PASS: 180 s live stream, one lost chunk retried, %lu bytes and %lu records saved, max RAM backlog %lu bytes\n",
+           (unsigned long)hui_log.used,(unsigned long)cursor,(unsigned long)max_backlog);
+}
+
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -3104,6 +3265,7 @@ int main(int argc,char **argv)
     RUN(fd_retry_after_pickup_loss(1));RUN(fd_retry_after_pickup_loss(2));
     RUN(fd_lost_orange_moves_forward(1));RUN(fd_lost_orange_moves_forward(0));
     RUN(fd_crowded_vision());
+    RUN(fd_recorded_scene());RUN(fd_stream_reclaim());
     RUN(fd_retry_sweep(1));RUN(fd_retry_sweep(0));
     RUN(fd_grip_wait_requires_fresh_lower());
     RUN(fd_grip_recheck_empty());RUN(fd_abandon_rechecks_orange_in_roi());
@@ -3137,6 +3299,9 @@ int main(int argc,char **argv)
     RUN(fd_blocked_only_target()); RUN(fd_green_swing());
     RUN(fd_field_target_frames()); RUN(fd_material_slots()); RUN(fd_all_options_rejected());
     RUN(fd_field_mouth_A(0)); RUN(fd_field_mouth_A(1)); RUN(fd_blue_right_bypass()); RUN(fd_dense_route_commit());
+    RUN(fd_locked_bypass_keeps_goal());
+    RUN(fd_bypass_mouth_priority(VISION_NONE,0)); RUN(fd_bypass_mouth_priority(VISION_NONE,1));
+    RUN(fd_bypass_mouth_priority(VISION_BLUE,1)); RUN(fd_bypass_mouth_priority(VISION_ORANGE,1));
     RUN(fd_blocked_redirect_confirmation());
     RUN(fd_chase_route_timeout(0)); RUN(fd_chase_route_timeout(1));
     RUN(fd_no_route_reselection_loop()); RUN(fd_no_route_moved_blocker());

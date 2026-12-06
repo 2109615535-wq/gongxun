@@ -292,16 +292,14 @@ static uint16_t sync_id;
 static uint8_t sync_index, sync_total;
 static bool sync_active, sync_started, sync_requested, sector_view;
 
-/* KEY2 records use ordinary SRAM and CPU-only CCM. No UART transfer refers
- * to either bank directly. One sparse index entry covers 16 records.
+/* Task records share a byte ring in ordinary SRAM and CPU-only CCM.
+ * Copy to the UART payload before sending. Only saved ranges may be reclaimed.
  * Samples leave room for state changes and a dedicated END slot. Even a
  * discarded sample consumes a sequence number so the page can show the gap. */
 #define HUI_LOG_SRAM_BYTES (58U * 1024U)
 #define HUI_LOG_CCM_BYTES (64U * 1024U)
 #define HUI_LOG_BYTES (HUI_LOG_SRAM_BYTES + HUI_LOG_CCM_BYTES)
-#define HUI_LOG_GROUP 16U
-#define HUI_LOG_GROUP_COUNT 256U
-#define HUI_LOG_RECORDS (HUI_LOG_GROUP * HUI_LOG_GROUP_COUNT)
+#define HUI_LOG_RECORDS 4096U
 #define HUI_LOG_HEADER 10U
 #define HUI_LOG_CRITICAL_BYTES 3072U
 #define HUI_LOG_END_BYTES (HUI_LOG_HEADER + UINT8_MAX)
@@ -325,15 +323,30 @@ __attribute__((section("KEY2_CCM"), zero_init))
 __attribute__((section("KEY2_CCM")))
 #endif
 static uint8_t hui_log_ccm[HUI_LOG_CCM_BYTES];
-static uint32_t hui_groups[HUI_LOG_GROUP_COUNT];
 static struct {
     uint32_t boot, session, seq, dropped, start_tick, end_tick, read_seq;
-    uint32_t used, sram_used, quiet_tick, chase_tick;
+    uint32_t used, head, saved_seq, sent_seq, quiet_tick, chase_tick, meta_tick;
     int32_t moving_credit;
     uint16_t records;
     uint8_t schema, chase_step;
-    bool active, sealed, meta_pending, read_pending, quiet;
+    bool active, sealed, meta_pending, read_pending, quiet, stream_client;
 } hui_log;
+
+typedef struct {
+    uint32_t id;
+    int16_t x,y;
+    uint16_t radius;
+    uint8_t kind,flags;
+} ReplayTrack;
+
+static struct {
+    ReplayTrack tracks[FIELD_TRACK_CAPACITY];
+    uint32_t map_tick,motion_tick,epoch,upper_frame;
+    int16_t grip;
+    uint8_t count,stage,drive,upper_status,sector_size;
+    uint8_t sector[6U+5U*FIELD_TRACK_CAPACITY];
+    bool scene_seen,motion_seen;
+} replay;
 
 typedef struct {
     float target_turn;
@@ -448,16 +461,23 @@ static uint8_t heading_control(uint32_t id, uint32_t operation, uint32_t now)
 
 static uint8_t *hui_record_at(uint32_t offset)
 {
+    offset %= HUI_LOG_BYTES;
     return offset < HUI_LOG_SRAM_BYTES ? hui_log_sram + offset :
            hui_log_ccm + (offset - HUI_LOG_SRAM_BYTES);
 }
 
-static uint32_t hui_next_offset(uint32_t offset, unsigned length)
+static void hui_copy(uint32_t offset, void *data, unsigned length, bool write)
 {
-    uint32_t next = offset + length;
-    if (offset < HUI_LOG_SRAM_BYTES && next == hui_log.sram_used &&
-        hui_log.used > HUI_LOG_SRAM_BYTES) return HUI_LOG_SRAM_BYTES;
-    return next;
+    uint8_t *bytes = data;
+    while (length) {
+        const uint32_t pos=offset%HUI_LOG_BYTES;
+        const uint32_t end=pos<HUI_LOG_SRAM_BYTES?HUI_LOG_SRAM_BYTES:HUI_LOG_BYTES;
+        const unsigned part=length<end-pos?length:(unsigned)(end-pos);
+        uint8_t *bank=hui_record_at(pos);
+        if (write) memcpy(bank,bytes,part);
+        else memcpy(bytes,bank,part);
+        bytes+=part; offset+=part; length-=part;
+    }
 }
 
 static void hui_write_u32(uint8_t *p, uint32_t value)
@@ -477,12 +497,12 @@ uint8_t hui_log_begin(uint32_t tick)
     if (hui_log.active) return 0;
     if (++hui_log.session == 0) ++hui_log.session;
     hui_log.seq = hui_log.dropped = 0;
-    hui_log.used = hui_log.sram_used = hui_log.records = 0;
+    hui_log.used = hui_log.head = hui_log.saved_seq = hui_log.sent_seq = hui_log.records = 0;
     hui_log.start_tick = tick;
     hui_log.end_tick = 0;
     hui_log.schema = HUI_SCHEMA_VERSION;
     hui_log.chase_step = 0;
-    hui_log.sealed = hui_log.read_pending = hui_log.quiet = false;
+    hui_log.sealed = hui_log.read_pending = hui_log.quiet = hui_log.stream_client = false;
     hui_log.active = hui_log.meta_pending = true;
     return 1;
 }
@@ -491,6 +511,7 @@ uint8_t hui_log_begin_first(uint32_t tick)
 {
     if (!hui_log_begin(tick)) return 0;
     hui_log.schema = 3U;
+    memset(&replay,0,sizeof(replay));
     return 1;
 }
 
@@ -504,8 +525,7 @@ void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size)
     unsigned count_limit = HUI_LOG_RECORDS - 1U;
     uint32_t byte_limit = HUI_LOG_BYTES - HUI_LOG_END_BYTES;
     unsigned length = HUI_LOG_HEADER + size;
-    uint32_t offset = hui_log.used;
-    uint8_t *record;
+    uint8_t header[HUI_LOG_HEADER];
 
     if (!hui_log.active || hui_log.sealed) return;
     if (kind == HUI_KEEP_END || kind == FIRST_LOG_END) {
@@ -516,24 +536,19 @@ void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size)
         byte_limit -= HUI_LOG_CRITICAL_BYTES;
         count_limit -= 64U;
     }
-    if (offset < HUI_LOG_SRAM_BYTES && offset + length > HUI_LOG_SRAM_BYTES)
-        offset = HUI_LOG_SRAM_BYTES; /* A record always fits wholly in one bank. */
-    if (offset + length > byte_limit || hui_log.records >= count_limit) {
+    if (hui_log.used-hui_log.head+length > byte_limit || hui_log.records >= count_limit) {
         ++hui_log.seq;
         ++hui_log.dropped;
         return;
     }
 
-    if (hui_log.records % HUI_LOG_GROUP == 0)
-        hui_groups[hui_log.records / HUI_LOG_GROUP] = offset;
-    record = hui_record_at(offset);
-    hui_write_u32(record, hui_log.seq++);
-    hui_write_u32(record + 4U, tick);
-    record[8] = kind;
-    record[9] = size;
-    if (size) memcpy(record + HUI_LOG_HEADER, data, size);
-    hui_log.used = offset + length;
-    if (offset < HUI_LOG_SRAM_BYTES) hui_log.sram_used = hui_log.used;
+    hui_write_u32(header, hui_log.seq++);
+    hui_write_u32(header + 4U, tick);
+    header[8] = kind;
+    header[9] = size;
+    hui_copy(hui_log.used,header,sizeof(header),true);
+    if (size) hui_copy(hui_log.used+HUI_LOG_HEADER,(void *)data,size,true);
+    hui_log.used += length;
     ++hui_log.records;
 
     if (kind == HUI_KEEP_END || kind == FIRST_LOG_END) {
@@ -546,6 +561,7 @@ void hui_log_end(void)
 {
     if (!hui_log.active) return;
     hui_log.active = false;
+    hui_log.quiet_tick = HAL_GetTick();
     hui_log.meta_pending = true;
 }
 
@@ -1005,6 +1021,13 @@ static bool hui_can_pause_telemetry(void)
            (!step || step == 51U || first_delivery_controls()) && wheels_stopped();
 }
 
+static bool hui_streaming(uint32_t now)
+{
+    return hui_log.schema==3U && (hui_log.active ||
+        (hui_log.sealed && hui_log.stream_client && hui_log.saved_seq<hui_log.seq &&
+         now-hui_log.quiet_tick<HUI_QUIET_TIMEOUT_MS));
+}
+
 static bool send_hui_meta(uint32_t now)
 {
     U5_U32(&payload, hui_log.boot);
@@ -1016,7 +1039,10 @@ static bool send_hui_meta(uint32_t now)
     U5_U16(&payload, hui_log.records);
     U5_U8(&payload, hui_log.active ? 1U : hui_log.sealed ? 2U : 0U);
     U5_U8(&payload, hui_log.schema ? hui_log.schema : HUI_SCHEMA_VERSION);
-    if (!send_payload(U5_KEY2_META, now, hui_log.quiet ? 0U : background_reserve(now), false)) return false;
+    if (hui_log.schema==3U) U5_U32(&payload,hui_log.saved_seq);
+    if (!send_payload(U5_KEY2_META, now,
+        hui_log.quiet||hui_streaming(now)?0U:background_reserve(now), false)) return false;
+    hui_log.meta_tick=now;
     hui_log.meta_pending = false;
     return true;
 }
@@ -1067,35 +1093,28 @@ static bool send_heading_chunk(uint32_t now)
 
 static uint32_t hui_find_record(uint32_t seq)
 {
-    unsigned lo = 0, hi = (hui_log.records + HUI_LOG_GROUP - 1U) / HUI_LOG_GROUP;
-    uint32_t offset;
-
-    if (!hi) return hui_log.used;
-    /* Locate the nearest group, then walk at most one group of records. */
-    while (hi - lo > 1U) {
-        unsigned mid = (lo + hi) / 2U;
-        if (hui_read_u32(hui_record_at(hui_groups[mid])) <= seq) lo = mid;
-        else hi = mid;
-    }
-    offset = hui_groups[lo];
+    uint8_t header[HUI_LOG_HEADER];
+    uint32_t offset=hui_log.head;
     while (offset < hui_log.used) {
-        const uint8_t *record = hui_record_at(offset);
-        if (hui_read_u32(record) >= seq) break;
-        offset = hui_next_offset(offset, HUI_LOG_HEADER + record[9]);
+        hui_copy(offset,header,sizeof(header),false);
+        if (hui_read_u32(header) >= seq) break;
+        offset += HUI_LOG_HEADER + header[9];
     }
     return offset;
 }
 
 static bool send_hui_chunk(uint32_t now)
 {
-    unsigned reserve = hui_log.quiet ? 0U : background_reserve(now);
+    const bool stream=hui_streaming(now);
+    unsigned reserve = hui_log.quiet||stream ? 0U : background_reserve(now);
     /* COBS framing and CRC add at most 15 bytes to these <=365B payloads. */
     unsigned overhead = reserve + 15U;
     int32_t available = (int32_t)tx_budget - (int32_t)overhead;
     unsigned max_payload, count = 0;
     uint32_t offset, scan_next;
+    uint8_t header[HUI_LOG_HEADER];
 
-    if (hui_log.active) {
+    if (hui_log.active && !stream) {
         int32_t moving = hui_log.moving_credit / 1000 - 15;
         if (moving < available) available = moving;
     }
@@ -1105,15 +1124,20 @@ static bool send_hui_chunk(uint32_t now)
     offset = hui_find_record(hui_log.read_seq);
     payload.length = HUI_CHUNK_HEADER;
     while (offset < hui_log.used) {
-        const uint8_t *record = hui_record_at(offset);
-        unsigned length = HUI_LOG_HEADER + record[9];
+        unsigned length;
+        hui_copy(offset,header,sizeof(header),false);
+        length = HUI_LOG_HEADER + header[9];
         if (payload.length + length > max_payload) break;
-        memcpy(payload.bytes + payload.length, record, length);
+        hui_copy(offset,payload.bytes + payload.length,length,false);
         payload.length += length;
-        offset = hui_next_offset(offset, length);
+        offset += length;
         ++count;
     }
-    scan_next = offset < hui_log.used ? hui_read_u32(hui_record_at(offset)) : hui_log.seq;
+    scan_next=hui_log.seq;
+    if (offset<hui_log.used) {
+        hui_copy(offset,header,sizeof(header),false);
+        scan_next=hui_read_u32(header);
+    }
     /* Wait for credit rather than sending an empty chunk at a present record. */
     if (!count && offset < hui_log.used && scan_next == hui_log.read_seq) return false;
 
@@ -1123,6 +1147,7 @@ static bool send_hui_chunk(uint32_t now)
     hui_write_u32(payload.bytes + 12U, scan_next);
     payload.bytes[16] = (uint8_t)count;
     if (!send_payload(U5_KEY2_CHUNK, now, reserve, false)) return false;
+    if (scan_next>hui_log.sent_seq) hui_log.sent_seq=scan_next;
     hui_log.read_pending = false;
     return true;
 }
@@ -1251,6 +1276,161 @@ static uint16_t sector_coord_mm(float cm)
     if (mm>32767.0f) return 32767U;
     if (mm< -32768.0f) return 32768U;
     return (uint16_t)(int16_t)lroundf(mm);
+}
+
+static bool record_replay_payload(uint8_t kind,uint32_t now)
+{
+    const uint32_t before=hui_log.used;
+    hui_log_record(kind,now,payload.bytes,(uint8_t)payload.length);
+    return hui_log.used!=before;
+}
+
+static void record_replay_motion(uint32_t now,bool final)
+{
+    const uint8_t drive=Motor_DriveEnabled();
+    const Encoder_t *wheels[]={&encoder1,&encoder2,&encoder3,&encoder4};
+    const float cm_per_count=wheel_diameter*3.1415926f/(float)ODOM_ENCODER_COUNTS_PER_REV;
+    const float target_scale=ENCODER_SPEED_AT_PWM1000*.001f*cm_per_count;
+    int16_t targets[4];
+    uint16_t pwm[4];
+    unsigned i;
+    if (!final && replay.motion_seen && step==replay.stage && drive==replay.drive &&
+        servo_angle==replay.grip && now-replay.motion_tick<200U) return;
+    payload.length=0;
+    U5_U8(&payload,step);
+    U5_U8(&payload,(uint8_t)(drive | (field_map.heading_valid?2U:0U)));
+    U5_U16(&payload,(uint16_t)servo_angle);
+    U5_U16(&payload,sector_coord_mm(field_map.robot.x));
+    U5_U16(&payload,sector_coord_mm(field_map.robot.y));
+    U5_U16(&payload,(uint16_t)(int16_t)lroundf(remainderf(field_map.robot.yaw,6.283185307f)*5729.577951f));
+    U5_U16(&payload,(uint16_t)chase_speed_tenths(body_motion.target_forward));
+    U5_U16(&payload,(uint16_t)chase_speed_tenths(body_motion.target_right));
+    U5_U16(&payload,(uint16_t)chase_speed_tenths(body_motion.target_turn));
+    Motor_GetWheelTargets(targets);
+    Motor_GetWheelPwm(pwm);
+    for (i=0;i<4;++i) {
+        U5_U16(&payload,(uint16_t)chase_speed_tenths(targets[i]*target_scale));
+        U5_U16(&payload,(uint16_t)chase_speed_tenths(wheels[i]->speed*cm_per_count));
+        U5_U16(&payload,pwm[i]);
+    }
+    record_replay_payload(FIRST_LOG_MOTION,now);
+    replay.motion_seen=true; replay.motion_tick=now;
+    replay.stage=step; replay.drive=drive; replay.grip=servo_angle;
+}
+
+void faraway_replay_stop(uint32_t tick)
+{
+    if (hui_log.active && hui_log.schema==3U) record_replay_motion(tick,true);
+}
+
+static void replay_map_header(uint32_t epoch,bool reset)
+{
+    payload.length=0;
+    U5_U32(&payload,epoch);
+    U5_U8(&payload,reset);
+    U5_U8(&payload,0); /* Count is filled as entries are appended. */
+}
+
+static bool replay_map_entry(const ReplayTrack *track,uint8_t kind,uint32_t now)
+{
+    bool saved=true;
+    if (payload.length+12U>UINT8_MAX) {
+        saved=record_replay_payload(FIRST_LOG_MAP,now);
+        replay_map_header(field_map.epoch,false);
+    }
+    ++payload.bytes[5];
+    U5_U32(&payload,track->id);
+    U5_U16(&payload,(uint16_t)track->x);
+    U5_U16(&payload,(uint16_t)track->y);
+    U5_U16(&payload,track->radius);
+    U5_U8(&payload,kind);
+    U5_U8(&payload,track->flags);
+    return saved;
+}
+
+static void record_replay_map(uint32_t now)
+{
+    ReplayTrack next[FIELD_TRACK_CAPACITY];
+    const bool reset=replay.epoch!=field_map.epoch || !replay.scene_seen;
+    const unsigned old_count=reset?0U:replay.count;
+    unsigned i,j;
+    bool saved=true;
+    replay_map_header(field_map.epoch,reset);
+    for (i=0;i<field_map.track_count;++i) {
+        const FieldTrack *t=&field_tracks[i];
+        const ReplayTrack item={t->id,(int16_t)sector_coord_mm(t->x),(int16_t)sector_coord_mm(t->y),
+            (uint16_t)((FIELD_MATCH_BASE_CM+FIELD_MATCH_DISTANCE_SCALE*t->distance)*10.0f),
+            t->kind,(uint8_t)((t->visible?1U:0U)|(t->review?2U:0U))};
+        next[i]=item;
+        for (j=0;j<old_count && replay.tracks[j].id!=item.id;++j) {}
+        if (j==old_count || memcmp(&replay.tracks[j],&item,sizeof(item)))
+            if (!replay_map_entry(&item,item.kind,now)) saved=false;
+    }
+    for (i=0;i<old_count;++i) {
+        for (j=0;j<field_map.track_count && next[j].id!=replay.tracks[i].id;++j) {}
+        if (j==field_map.track_count)
+            if (!replay_map_entry(&replay.tracks[i],0,now)) saved=false;
+    }
+    if (reset || payload.bytes[5])
+        if (!record_replay_payload(FIRST_LOG_MAP,now)) saved=false;
+    if (saved) {
+        memcpy(replay.tracks,next,field_map.track_count*sizeof(next[0]));
+        replay.count=field_map.track_count;
+        replay.epoch=field_map.epoch;
+        replay.scene_seen=true;
+    }
+}
+
+static void record_replay_scene(uint32_t now)
+{
+    const FieldMaterialMap *map=&field_material_map;
+    U5_Live live;
+    unsigned i;
+    const bool initial=!replay.scene_seen;
+    if (!initial && now-replay.map_tick<250U) return;
+    replay.map_tick=now;
+    record_replay_map(now);
+
+    payload.length=0;
+    U5_U32(&payload,map->frame);
+    U5_U8(&payload,map->count);
+    U5_U8(&payload,(map->observed && field_map.aligned && field_map.frame==map->frame &&
+                     now-map->captured_ms<=400U)?map->first_current:map->count);
+    for (i=0;i<map->count;++i) {
+        const FieldMaterial *p=&map->points[i];
+        U5_U8(&payload,(uint8_t)(p->kind|(p->in_safety_zone?0x80U:0U)));
+        U5_U16(&payload,sector_coord_mm(p->x));
+        U5_U16(&payload,sector_coord_mm(p->y));
+    }
+    if (replay.sector_size!=payload.length || memcmp(replay.sector,payload.bytes,payload.length)) {
+        if (record_replay_payload(FIRST_LOG_SECTOR,now)) {
+            memcpy(replay.sector,payload.bytes,payload.length);
+            replay.sector_size=(uint8_t)payload.length;
+        }
+    }
+
+    live.flags=0;
+    fill_live_cameras(&live,now);
+    if (!initial && live.upper.frame==replay.upper_frame && live.upper.status==replay.upper_status) return;
+    payload.length=0;
+    U5_U32(&payload,live.upper.frame);
+    U5_U16(&payload,(uint16_t)(live.upper.age>=UINT16_MAX?UINT16_MAX:live.upper.age));
+    U5_U8(&payload,live.upper.status);
+    U5_U8(&payload,live.upper.flags);
+    U5_U8(&payload,0);
+    for (i=0;i<live.upper.count;++i) {
+        const U5_UpperObject *p=&live.upper_objects[i];
+        if (!(p->flags&U5_FIELD_XY)) continue;
+        ++payload.bytes[8];
+        U5_U8(&payload,p->kind);
+        U5_U16(&payload,sector_coord_mm(p->field_x*.1f));
+        U5_U16(&payload,sector_coord_mm(p->field_y*.1f));
+        U5_U32(&payload,p->track_id);
+    }
+    if (record_replay_payload(FIRST_LOG_UPPER_POINTS,now)) {
+        replay.upper_frame=live.upper.frame;
+        replay.upper_status=live.upper.status;
+    }
 }
 
 static void put_material_map(uint32_t now)
@@ -1406,11 +1586,16 @@ static bool send_map_sync(uint32_t now)
 void faraway_report(void)
 {
     uint32_t now = HAL_GetTick();
+    const bool stream=hui_streaming(now);
     if (!opened) return;
     refill_budget(now);
+    if (hui_log.active && hui_log.schema==3U) {
+        record_replay_motion(now,false);
+        record_replay_scene(now);
+    }
     if (hui_log.quiet && (now - hui_log.quiet_tick >= HUI_QUIET_TIMEOUT_MS ||
                          !hui_can_pause_telemetry())) hui_log.quiet = false;
-    if (hui_log.quiet) {
+    if (hui_log.quiet || stream) {
         next_live = next_camera = camera_deadline = now;
         live_pending = false;
     } else if ((int32_t)(now - next_live) >= 0) {
@@ -1431,9 +1616,11 @@ void faraway_report(void)
 
     payload.length = 0;
     if (ack_count) { (void)send_ack(); return; }
-    if (event_count) { (void)send_event(); return; }
-    if (hui_log.quiet) {
-        if (hui_log.meta_pending && send_hui_meta(now)) return;
+    if (stream && error_count && send_error()) return;
+    if (stream) event_count=0;
+    else if (event_count) { (void)send_event(); return; }
+    if (hui_log.quiet || stream) {
+        if ((hui_log.meta_pending || (stream && now-hui_log.meta_tick>=500U)) && send_hui_meta(now)) return;
         if (hui_log.read_pending) (void)send_hui_chunk(now);
         return;
     }
@@ -1538,7 +1725,7 @@ static void history_command(char *command)
     history_id = id;
     history_pending = true;
 }
-static void hui_read_command(char *command, bool pause_telemetry)
+static void hui_read_command(char *command, bool pause_telemetry, bool saved)
 {
     uint32_t boot, session, first;
     char *separator = strchr(command, ',');
@@ -1555,6 +1742,25 @@ static void hui_read_command(char *command, bool pause_telemetry)
         first > hui_log.seq) {
         hui_log.meta_pending = true;
         return;
+    }
+    if (saved) {
+        if (hui_log.schema==3U && first>hui_log.saved_seq && first<=hui_log.sent_seq) {
+            uint8_t header[HUI_LOG_HEADER];
+            while (hui_log.head<hui_log.used) {
+                hui_copy(hui_log.head,header,sizeof(header),false);
+                if (hui_read_u32(header)>=first) break;
+                hui_log.head+=HUI_LOG_HEADER+header[9];
+                --hui_log.records;
+            }
+            hui_log.saved_seq=first;
+            hui_log.quiet_tick=HAL_GetTick();
+            hui_log.meta_pending=true;
+        }
+        return;
+    }
+    if (hui_log.schema==3U) {
+        hui_log.quiet_tick=HAL_GetTick();
+        hui_log.stream_client=true;
     }
     hui_log.read_seq = first;
     hui_log.read_pending = true;
@@ -1607,8 +1813,9 @@ static void faraway_command(char *command)
         hui_log.meta_pending = true;
         return;
     }
-    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U, false); return; }
-    if (!strncmp(command, "KREADQ,", 7U)) { hui_read_command(command + 7U, true); return; }
+    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U, false, false); return; }
+    if (!strncmp(command, "KREADQ,", 7U)) { hui_read_command(command + 7U, true, false); return; }
+    if (!strncmp(command, "KACK,", 5U)) { hui_read_command(command + 5U, false, true); return; }
     if (!strcmp(command, "KRESUME")) { hui_log.quiet = false; return; }
     if (!strncmp(command,"HIST,",5)) { history_command(command); return; }
     if (strncmp(command,"C1,",3)) { command_error(U5_ERR_TASK_CONTROL); return; }

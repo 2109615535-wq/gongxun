@@ -18,6 +18,7 @@
  * GET returns INFO and CONTROL. MAP requests a full MAP_SYNC.
  * KRUN?,nonce adopts the first nonzero browser nonce after boot; KRUN? polls.
  * KREAD,boot,session,seq requests one CRC-protected diagnostic chunk.
+ * KACK,boot,session,next releases KEY3 records below a saved exclusive cursor.
  * ACK status: 0 accepted, 1 unbound, 2 KEY4 held, 3 bad args, 4 old sequence.
  * IDs increase modulo uint32; duplicate last ID+CRC does not reapply motion.
  * KEY4 remains effective even with an old ID. No automatic command retry.
@@ -39,6 +40,7 @@ void faraway_report(void);
 void faraway_task_observe(void);
 /* Sample the KEY3 chase drive immediately after the motor control cycle. */
 void faraway_chase_drive_observe(void);
+void faraway_replay_stop(uint32_t tick);
 /* KEY2 diagnostics are collected in main-loop context before any UART work.
  * Include START (kind 1) first and END (kind 7) before calling hui_log_end().
  * While active a repeated begin returns 0 and preserves the current run. */
@@ -46,7 +48,9 @@ uint8_t hui_log_begin(uint32_t tick);
 uint8_t hui_log_begin_first(uint32_t tick);
 enum { FIRST_LOG_START = 8, FIRST_LOG_CHANGE, FIRST_LOG_END, FIRST_LOG_PLAN,
        FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14, FIRST_LOG_MOUTH_REVERSE,
-       FIRST_LOG_BLOCK_OPTIONS=19, FIRST_LOG_SWING, FIRST_LOG_CHASE_DRIVE };
+       FIRST_LOG_BLOCK_OPTIONS=19, FIRST_LOG_SWING, FIRST_LOG_CHASE_DRIVE,
+       FIRST_LOG_MAP, FIRST_LOG_MOTION, FIRST_LOG_UPPER_POINTS, FIRST_LOG_SECTOR,
+       FIRST_LOG_TARGET, FIRST_LOG_BLACK_REVIEW };
 uint8_t hui_log_active(void);
 void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size);
 void hui_log_end(void);
