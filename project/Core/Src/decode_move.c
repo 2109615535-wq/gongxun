@@ -836,7 +836,7 @@ TaskResult task_grip(void)
     drive_stop();
     if (!grip_commanded) {
         if (pending_kind == VISION_NONE) return TASK_RUNNING;
-        task_set_claw(120);
+        task_set_claw(SERVO_GREEN_ORANGE_GRIP_DEG);
         grip_commanded = 1; grip_since = now;
     }
     return now-grip_since >= 500U ? TASK_DONE : TASK_RUNNING;

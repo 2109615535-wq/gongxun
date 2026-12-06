@@ -19,7 +19,7 @@
 #define U5_MAX_PAYLOAD 448U
 #define U5_MAX_RAW (U5_MAX_PAYLOAD + 12U)
 #define U5_MAX_WIRE (U5_MAX_RAW + U5_MAX_RAW / 254U + 2U)
-#define U5_MAX_OBJECTS 12U
+#define U5_MAX_OBJECTS VISION_MAX_OBJECTS
 #define U5_KEY2_MISSION_FLAG 0x80U /* LIVE/EVENT reason high bit distinguishes shared step 90. */
 
 typedef enum {
@@ -36,7 +36,7 @@ typedef enum {
 enum {
     U5_LINK = 1, U5_IMU_READY = 2, U5_HEADING = 4,
     U5_HAS_UPPER = 8, U5_HAS_LOWER = 16,
-    U5_FRESH = 1, U5_AVAILABLE = 2, U5_ALIGNED = 4,
+    U5_FRESH = 1, U5_AVAILABLE = 2, U5_ALIGNED = 4, U5_PARTIAL = 8,
     U5_DISTANCE = 1, U5_ANGLE = 2, U5_RAW_XY = 4, U5_VALID = 8, U5_FIELD_XY = 16,
     U5_IN_ROI = 1, U5_HAS_ZONE = 2, U5_INSIDE = 4
 };
@@ -819,18 +819,33 @@ static U5_Observation wire_observation(const VisionObservation *obs, uint32_t no
 
 static void fill_live_cameras(U5_Live *live, uint32_t now)
 {
-    unsigned i;
+    /* Reserve the LIVE header and both observation headers. Keep all lower
+     * objects, then fit as many complete upper entries as the UART5 packet allows. */
+    unsigned i, room=U5_MAX_PAYLOAD-25U-2U*11U;
     live->flags |= U5_HAS_UPPER | U5_HAS_LOWER;
     live->upper = wire_observation(&vision.upper, now);
     live->lower = wire_observation(&vision.lower, now);
     if ((live->upper.flags & U5_FRESH) && field_map.aligned && field_map.frame == live->upper.frame) {
         live->upper.flags |= U5_ALIGNED;
         live->observed = wire_pose(&field_map.observed);
+        room-=12U;
+    }
+    for (i = 0; i < live->lower.count; ++i) {
+        const VisionObject *o = &vision.lower.objects[i];
+        U5_LowerObject *out = &live->lower_objects[i];
+        out->kind = (uint8_t)o->kind;
+        out->flags = o->in_roi ? U5_IN_ROI : 0;
+        if (o->inside_valid && live->lower.age < 150U) {
+            out->flags |= U5_HAS_ZONE | (o->object_inside ? U5_INSIDE : 0);
+            out->zone = (uint8_t)o->zone_kind;
+        }
+        room-=2U+!!(out->flags&U5_HAS_ZONE);
     }
     for (i = 0; i < live->upper.count; ++i) {
         const VisionObject *o = &vision.upper.objects[i];
         const FieldPoint *p = &field_map.points[i];
         U5_UpperObject *out = &live->upper_objects[i];
+        unsigned bytes;
         out->kind = (uint8_t)o->kind;
         out->flags = 0;
         if (o->distance_mm >= 0) {
@@ -857,22 +872,20 @@ static void fill_live_cameras(U5_Live *live, uint32_t now)
             out->track_id = p->track_id;
             out->radius = (uint16_t)(p->radius * 10.0f);
         }
-    }
-    for (i = 0; i < live->lower.count; ++i) {
-        const VisionObject *o = &vision.lower.objects[i];
-        U5_LowerObject *out = &live->lower_objects[i];
-        out->kind = (uint8_t)o->kind;
-        out->flags = o->in_roi ? U5_IN_ROI : 0;
-        if (o->inside_valid && live->lower.age < 150U) {
-            out->flags |= U5_HAS_ZONE | (o->object_inside ? U5_INSIDE : 0);
-            out->zone = (uint8_t)o->zone_kind;
+        bytes=2U+2U*!!(out->flags&U5_DISTANCE)+2U*!!(out->flags&U5_ANGLE)+
+              8U*!!(out->flags&U5_RAW_XY)+14U*!!(out->flags&U5_FIELD_XY);
+        if (bytes>room) {
+            live->upper.count=(uint8_t)i;
+            live->upper.flags|=U5_PARTIAL;
+            break;
         }
+        room-=bytes;
     }
 }
 
 static uint16_t encode_live(uint32_t now, bool cameras)
 {
-    static U5_Live live;
+    U5_Live live;
     uint8_t inside = task_info.inside_frames > 15U ? 15U : task_info.inside_frames;
     uint8_t outside = task_info.outside_frames > 15U ? 15U : task_info.outside_frames;
     live.step = step;

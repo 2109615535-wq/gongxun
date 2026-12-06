@@ -38,7 +38,7 @@ static unsigned candidate_count;
 
 /* Fixed workspace reused in both matching passes by the map scheduler. */
 static struct {
-    float cost[VISION_MAX_OBJECTS][MATCH_COLUMN_CAPACITY];
+    float cost[VISION_MAX_OBJECTS][FIELD_TRACK_CAPACITY];
     float row_price[VISION_MAX_OBJECTS+1U], column_price[MATCH_COLUMN_CAPACITY+1U];
     float slack[MATCH_COLUMN_CAPACITY+1U];
     uint8_t row_for_column[MATCH_COLUMN_CAPACITY+1U], parent[MATCH_COLUMN_CAPACITY+1U];
@@ -119,8 +119,9 @@ static void remember(FieldTrack *t, const FieldPoint *p, float distance)
 
 /* Rectangular Hungarian assignment. Each row can use any dummy column;
  * missing a match costs more than all feasible pair costs combined. */
-static void solve_matching(unsigned rows, unsigned columns)
+static void solve_matching(unsigned rows, unsigned tracks)
 {
+    const unsigned columns=tracks+rows;
     unsigned i, j, col, next_col, row, previous;
     float delta, reduced;
     memset(matching.row_price,0,sizeof(matching.row_price));
@@ -138,7 +139,8 @@ static void solve_matching(unsigned rows, unsigned columns)
             next_col=0;
             for (j=1; j<=columns; ++j) {
                 if (matching.used[j]) continue;
-                reduced=matching.cost[row-1U][j-1U]-matching.row_price[row]-matching.column_price[j];
+                const float cost=j<=tracks?matching.cost[row-1U][j-1U]:MATCH_MISSED_COST;
+                reduced=cost-matching.row_price[row]-matching.column_price[j];
                 if (reduced<matching.slack[j]) {
                     matching.slack[j]=reduced;
                     matching.parent[j]=(uint8_t)col;
@@ -198,10 +200,7 @@ static void match_points(const VisionObservation *o, const float *variances,
         ++rows;
     }
     if (!rows) return;
-    for (i=0; i<rows; ++i)
-        for (j=tracks; j<tracks+rows; ++j) matching.cost[i][j]=MATCH_MISSED_COST;
-
-    solve_matching(rows,tracks+rows);
+    solve_matching(rows,tracks);
     for (j=1; j<=tracks; ++j) {
         unsigned row=matching.row_for_column[j];
         if (row && matching.cost[row-1U][j-1U]<=FIELD_ASSOCIATION_GATE)

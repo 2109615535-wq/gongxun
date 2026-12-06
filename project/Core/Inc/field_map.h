@@ -43,7 +43,7 @@ typedef struct {
     FieldPose robot, observed;
     uint32_t frame;
     uint8_t aligned, count, heading_valid;
-    FieldPoint points[12];
+    FieldPoint points[VISION_MAX_OBJECTS];
     uint32_t epoch, revision, unmapped_count;
     uint8_t track_count;
 } FieldMap;

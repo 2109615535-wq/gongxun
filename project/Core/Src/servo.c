@@ -20,8 +20,8 @@ static void Servo_WriteAngle(float angle)
 
 void Servo_Init(void)
 {
-    current_angle = SERVO_ANGLE_MIN;
-    target_angle = SERVO_ANGLE_MIN;
+    current_angle = SERVO_BOOT_ANGLE;
+    target_angle = current_angle;
     speed_deg_per_second = 0.0f;
     last_update_tick = scheduler_get_tick();
     moving = 0U;

@@ -27,7 +27,7 @@ void Key_Update(void);
 uint8_t Key_GetState(void);
 /* Release events accumulate until read. */
 uint8_t Key_GetUp(void);
-/* Angle selected with KEY_1/KEY_2; KEY_3 sends it to the servo. */
+/* Current gripper command in degrees. */
 extern int16_t servo_angle;
 
 #endif

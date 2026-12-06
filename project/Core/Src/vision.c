@@ -11,7 +11,8 @@ extern UART_HandleTypeDef huart6;
 VisionResult vision;
 static VSP_Receiver receiver;
 static uint8_t rx_byte, rx_data[RX_SIZE];
-static uint32_t rx_time[RX_SIZE];
+static uint16_t rx_time[RX_SIZE];
+static volatile uint32_t rx_time_base;
 static volatile uint16_t rx_head, rx_tail;
 static volatile uint8_t rx_fault;
 static uint8_t opened, seen_packet;
@@ -97,9 +98,15 @@ void vision_uart_rx_complete(UART_HandleTypeDef *huart)
     next = (uint16_t)((rx_head + 1U) & RX_MASK);
     if (next == rx_tail) rx_fault = 1;
     else if (!rx_fault) {
-        rx_data[rx_head] = rx_byte;
-        rx_time[rx_head] = HAL_GetTick();
-        __DMB(); rx_head = next;
+        const uint32_t received_ms = HAL_GetTick();
+        if (rx_head == rx_tail) rx_time_base = received_ms;
+        /* Expand each queued low tick against the last consumed full tick. */
+        if (received_ms - rx_time_base > UINT16_MAX) rx_fault = 1;
+        else {
+            rx_data[rx_head] = rx_byte;
+            rx_time[rx_head] = (uint16_t)received_ms;
+            __DMB(); rx_head = next;
+        }
     }
     if (HAL_UART_Receive_IT(huart, &rx_byte, 1) != HAL_OK) rx_fault = 1;
 }
@@ -128,7 +135,9 @@ void vision_process(void)
         }
         have_byte = rx_tail != rx_head;
         if (have_byte) {
-            byte = rx_data[rx_tail]; time = rx_time[rx_tail];
+            byte = rx_data[rx_tail];
+            time = rx_time_base + (uint16_t)(rx_time[rx_tail] - (uint16_t)rx_time_base);
+            rx_time_base = time;
             rx_tail = (uint16_t)((rx_tail + 1U) & RX_MASK);
         }
         __set_PRIMASK(irq);

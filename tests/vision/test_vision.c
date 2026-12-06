@@ -67,7 +67,10 @@ int main(int argc, char **argv)
     feed_wire("RV3,upper,44,0,empty,0*0000\n",1);assert(vision.bad_packets==1);
     feed_body("RV3,upper,44,0,empty,0");assert(vision.upper.fresh && !vision.upper.count);
     feed_body("RV3,upper,45,-1,fault,0");assert(!vision.upper.fresh);
-    for(i=0;i<VSP_MAX_LINE+1u;i++){*hal_rx='x';vision_uart_rx_complete(&huart6);}
+    for(i=0;i<VSP_MAX_LINE+1u;i++){
+        *hal_rx='x';vision_uart_rx_complete(&huart6);
+        if (i%64u==63u) vision_process();
+    }
     feed_wire("\n",1);assert(vision.bad_packets==2);
     feed_body("RV3,upper,46,0,ok,1,green,500,1,0,0.00,0,500,NA,0,0");assert(vision.upper.fresh);
     vision_uart_error(&huart6);vision_process();assert(!vision.upper.fresh && vision.uart_errors==1);
@@ -180,6 +183,32 @@ int main(int argc, char **argv)
     vision_process();
     assert(upper_count == 2 && upper_notifications[0] == 1101 && upper_notifications[1] == 1102);
     puts("PASS KEY2: both new upper frames delivered in a single RX queue drain, duplicate excluded");
+    key2_controls=0;
+    {
+        char body[VSP_MAX_LINE];
+        char wire[VSP_MAX_LINE+2U];
+        size_t length=(size_t)snprintf(body,sizeof(body),"RV4,upper,1103,20,ok,%u",VSP_MAX_OBJECTS);
+        for(i=0;i<VSP_MAX_OBJECTS;++i)
+            length+=(size_t)snprintf(body+length,sizeof(body)-length,
+                ",orange,65535,0,0,-135.00,-46340,-46340,blue_casualty_zone,1,1,1");
+        assert(length>1024 && length+5<RX_SIZE);
+        snprintf(wire,sizeof(wire),"%s*%04X",body,VSP_Crc16((const uint8_t *)body,(uint16_t)length));
+        tick=0x1fff0u; feed_wire(wire,0);
+        tick+=120; feed_wire("\n",0);
+        tick+=15; vision_process();
+        assert(vision.upper.fresh && vision.upper.count==VSP_MAX_OBJECTS && vision.upper.age_ms==155);
+        assert(vision.upper.objects[VSP_MAX_OBJECTS-1U].kind==VISION_ORANGE &&
+               vision.upper.objects[VSP_MAX_OBJECTS-1U].position_present);
+        length=(size_t)snprintf(body,sizeof(body),"RV4,lower,108,0,ok,%u",VSP_MAX_OBJECTS);
+        for(i=0;i<VSP_MAX_OBJECTS-1U;++i)
+            length+=(size_t)snprintf(body+length,sizeof(body)-length,",green,-1,0,0,NA,NA,NA,NA,0,0,0");
+        snprintf(body+length,sizeof(body)-length,",blue,-1,0,1,NA,NA,NA,NA,0,0,0");
+        feed_body(body);
+        assert(vision.lower.fresh && vision.lower.count==VSP_MAX_OBJECTS &&
+               vision.lower.objects[VSP_MAX_OBJECTS-1U].kind==VISION_BLUE &&
+               vision.lower.objects[VSP_MAX_OBJECTS-1U].in_roi);
+    }
+    puts("PASS: complete 24-object captures and long UART6 frames across the 16-bit timestamp wrap");
     puts("PASS: RV3/RV4 UART6, RV1/RV2 rejected, 12-object frames, safety flag and ROI/entry independence, malformed bits/layouts, 150ms validity and 400/401ms expiry, CRC and recovery");
     return 0;
 }

@@ -6,8 +6,8 @@
  * 接入顺序为VSP_Init初始化、VSP_Feed投递字节、VSP_Get读取最新结果。 */
 #include <stdint.h>
 
-#define VSP_MAX_OBJECTS 12u  /* 每路每帧最多12个物体，u表示无符号整数常量。 */
-#define VSP_MAX_LINE 1024u   /* RV3/RV4 含 CRC，不含换行。 */
+#define VSP_MAX_OBJECTS 24u  /* STM32 observation storage per camera. */
+#define VSP_MAX_LINE 2048u   /* RV3/RV4 含 CRC，不含换行。 */
 #define VSP_TIMEOUT_MS 400u  /* Total age >400ms expires; exactly 400ms remains fresh. */
 
 /* enum枚举给整数起可读的名称，上视为0，下视为1。 */

@@ -117,7 +117,7 @@ const VisionXY = (() => {
   const firstStages={100:'首送初始化',101:'选一绿',102:'接近旧方位',103:'实时追绿',
     104:'核对单绿',105:'放弃旧方位',106:'回物资区对正',107:'送入并释放',108:'直退 35 cm',109:'掉头',110:'空载搜索',
     111:'后退 15 cm 恢复',112:'张爪原地摆转',
-    201:'按权重选物',202:'按方位接近',203:'实时追物',204:'核实只带一块',205:'放弃或重选',
+    201:'按权重选物',202:'按方位接近',203:'实时追物',204:'核验夹持',205:'放弃或重选',
     206:'回目标库对正',207:'送入并释放',208:'直退 35 cm',209:'掉头',210:'空载扫描'};
   const firstLegacyStages={...firstStages,108:'直退复核',208:'直退复核'};
   Object.assign(taskNames,firstStages);
@@ -150,10 +150,14 @@ const VisionXY = (() => {
     124:'停稳后用新下视帧验空',125:'摆转后仍有物块，张爪停车',
      126:'摆转后确认空口，接回原流程',127:'清口摆转未回正，停车',
      128:'橙块入爪标志不稳，保持闭爪后退 15 cm',129:'退满 15 cm，停稳后用新下视复验橙块',
-     130:'复验确认单橙，保持夹持并回库',131:'复验确认空口，松爪重新追物',
+     130:'复验确认爪区仅有橙块，保持夹持并回库',131:'复验确认空口，松爪重新追物',
      132:'橙块复验超时，松爪重新追物',133:'路线受阻，等下一张上视确认',
      134:'保持闭爪，直退 5 cm 后复验',135:'已退 5 cm，等待车轮停稳',
-     136:'路线复核 1 秒超时，暂缓当前目标并重选'});
+     136:'路线复核 1 秒超时，暂缓当前目标并重选',
+     137:'近距丢橙，向前补行 5 cm',138:'补行后停车，等待新下视确认',
+     139:'近距丢黑，向前补行 5 cm',140:'闭爪直退 15 cm',
+     141:'黑块已退 15 cm，等待车轮停稳',142:'复看黑块原位置，检查爪口有无蓝或橙',
+     143:'黑块复看未通过，进入 111 重找'});
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
     '绕行段被挡','接近挡路块无路','上摄未就绪','该方向已试过','无其他合格候选',
@@ -173,6 +177,7 @@ const VisionXY = (() => {
     return crc;
   }
   const binaryFormat='uart5-bin-v1', binaryPayloadLimit=448, binaryEncodedLimit=462;
+  const cameraObjectCapacity=24;
   const packetNames=['','LIVE','EVENT','TRACK','HISTORY','INFO','STATS','STEER','ACK','CONTROL','ERROR','MAP_SYNC','KEY2_META','KEY2_CHUNK','HEADING_META','HEADING_CHUNK'];
   const visionFaults=['rv3_observation','waiting_rv3','invalid_packet','uart_error','vision_timeout','upper_unavailable'];
   const errorNames=['','TASK_CONTROL','CONTROL_CRC','CONTROL_FORMAT','RX_LOST','LINE','HIST_UNAVAILABLE'];
@@ -225,7 +230,7 @@ const VisionXY = (() => {
   function readObservation(r,upper){
     const frame=r.u32(),sampleAge=r.u32(),status=r.u8(),bits=r.u8(),count=r.u8();
     const fresh=bits&1,available=(bits>>1)&1,aligned=!!(bits&4);
-    requireWire(status<=4&&!(bits&~(upper?7:3))&&count<=12&&(!count||status===0),'无效视觉观测头');
+    requireWire(status<=4&&!(bits&~(upper?15:3))&&count<=cameraObjectCapacity&&(!count||status===0),'无效视觉观测头');
     const observed=aligned?r.pose():null,objects=[],points=[],tracks=new Set();
     for(let i=0;i<count;i++){
       const id=i+1,kind=r.u8(),mask=r.u8();
@@ -258,7 +263,7 @@ const VisionXY = (() => {
       points.push(point);
     }
     const data={frame,age_ms:sampleAge===0xffffffff?null:sampleAge,status,fresh,available,objects};
-    return upper?{...data,count,aligned,observed,points}:data;
+    return upper?{...data,count,aligned,observed,points,partial:!!(bits&8)}:data;
   }
   function readLive(r,tick){
     const mission=readMission(r);mission.held_kind=r.u8();const roi=r.u8(),grip=r.i16(),flags=r.u8();
@@ -272,7 +277,7 @@ const VisionXY = (() => {
       source:upper?'upper':'state',test:0,tick,link:flags&1,fault:visionFaults[flags>>5],ack:0,ready:0,danger:1,
       upper_present:!!upper,lower_present:!!lower,frame:upper?.frame??null,age_ms:upper?.age_ms??null,
       status:upper?.status??null,fresh:upper?.fresh??0,available:upper?.available??0,count:upper?.count??0,
-      objects:upper?.objects??[],field,lower,grip,mission,imu:{ready:imuReady,age_ms:imuReady?imuAge:null,
+       objects:upper?.objects??[],upper_partial:!!upper?.partial,field,lower,grip,mission,imu:{ready:imuReady,age_ms:imuReady?imuAge:null,
         raw_yaw:imuReady?rawYaw/100:null,heading_valid:headingValid}};
   }
   function readTrack(r,withHistory){
@@ -365,7 +370,7 @@ const VisionXY = (() => {
     for(let i=0;i<count;i++){
       const frame={frame_id:r.u32(),age_ms:r.u32(),mouth_kind:r.u8(),objects:[]};
       const n=r.u8(),inWindow=r.u8(),vote=r.u8();
-      requireWire(n<=12&&inWindow<=1&&vote<votes.length&&frame.mouth_kind<=9,'KEY3 下视帧格式错误');
+      requireWire(n<=cameraObjectCapacity&&inWindow<=1&&vote<votes.length&&frame.mouth_kind<=9,'KEY3 下视帧格式错误');
       Object.assign(frame,{mouth_name:key3LowerKind(frame.mouth_kind),in_window:!!inWindow,vote,vote_name:votes[vote]});
       for(let j=0;j<n;j++){
         const f=r.u8(),x=r.i16(),y=r.i16(),kind=f&15,hasXY=!!(f&64);
@@ -383,7 +388,7 @@ const VisionXY = (() => {
     const phases=['enter','segment_start','segment_stop','recheck','interrupted'];
     const observed=event===0||event===3;
     requireWire(r.u16()===0&&trip>0&&segment>0&&[10,64,65].includes(reason)&&event<phases.length&&
-      target_kind<=3&&Number.isFinite(distance_cm)&&distance_cm>=0&&count<=12&&
+      target_kind<=3&&Number.isFinite(distance_cm)&&distance_cm>=0&&count<=cameraObjectCapacity&&
       (mask&~0x21e)===0&&!!mask===!!count&&(observed||(!frame&&!count)),
       'KEY3 错物后退记录格式错误');
     return {type:'MOUTH_REVERSE',stage:111,trip,segment,reason,phase:phases[event],target_kind,
@@ -767,7 +772,7 @@ const VisionXY = (() => {
     for (const key of ['link','ack','ready','danger','fresh','available']) if (!flag(p[key])) throw Error('无效状态字段：'+key);
     for (const key of ['tick','frame','rx','tx','bad','uart_errors','drops']) if (!uint(p[key])) throw Error('无效计数字段：'+key);
     if (!(p.age_ms===null || uint(p.age_ms)) || !Number.isInteger(p.status) || p.status<0 || p.status>4) throw Error('无效观测年龄或状态');
-    if (typeof p.fault!=='string' || p.fault.length>63 || !Array.isArray(p.objects) || p.objects.length>12 || p.count!==p.objects.length) throw Error('无效目标列表');
+    if (typeof p.fault!=='string' || p.fault.length>63 || !Array.isArray(p.objects) || p.objects.length>cameraObjectCapacity || p.count!==p.objects.length) throw Error('无效目标列表');
     for (const o of p.objects) {
       if (!o || !uint(o.id) || !Number.isInteger(o.kind) || o.kind<1 || o.kind>8 || !flag(o.valid) || !flag(o.angle_present)) throw Error('无效目标字段');
       if (!Number.isInteger(o.d_mm) || o.d_mm < -1 || o.d_mm>65535 || !Number.isFinite(o.angle) || Math.abs(o.angle)>180) throw Error('无效距离或角度');
@@ -1526,7 +1531,7 @@ if(typeof document!=='undefined') {
         ' · 可用 '+Number(upper.available)+' · 新鲜 '+Number(upper.fresh)+' · 已对齐 '+Number(upper.aligned)+
         ' · 有效目标 '+upper.target_count+' · 视觉链路'+(upper.connected?'在线':'断开'),upper.available?'':'warn');
     }
-    const lower=rows.findLast(r=>r.type==='LOWER_DIAG');
+    const lowerIndex=rows.findLastIndex(r=>r.type==='LOWER_DIAG'),lower=rows[lowerIndex];
     $('key3-lower-diag').hidden=!lower;
     if(lower){
       const {latest}=lower;
@@ -1537,7 +1542,14 @@ if(typeof document!=='undefined') {
         '最新报文 #'+latest.frame_id+' · '+latest.status+' · '+(latest.age_ms??'—')+' ms'+
           (latest.blue_latched?' · 蓝块停车':'')
       ];
-      for(const frame of lower.frames){
+      const frames=[...lower.frames];
+      for(let i=lowerIndex-1;i>=0;i--){
+        const prev=rows[i];
+        if(prev.type!=='LOWER_DIAG'||prev.tick!==lower.tick||prev.stage!==lower.stage||
+           prev.reason!==lower.reason||prev.latest.frame_id!==latest.frame_id||prev.seq+1!==rows[i+1].seq)break;
+        frames.unshift(...prev.frames);
+      }
+      for(const frame of frames){
         const objects=frame.objects.map(o=>o.kind_name+(o.in_roi?'夹爪区内':'夹爪区外')+
           (o.in_safety_zone?'（安全区）':'')+
           (o.x_cm===null?'':' ('+o.x_cm+', '+o.y_cm+') cm'));
@@ -2316,7 +2328,7 @@ if(typeof document!=='undefined') {
     set('lower-state',state,d.fresh?'good':'warn');
     set('lower-frame',l?l.frame+' / '+(d.age===null?'未知':Math.ceil(d.age)+' ms'):'—');
     set('lower-count',d.fresh?d.rows.length+' 个目标 / '+d.roi+' 个 in_roi=1':'—');
-    const grip=recent&&[50,100,120,130,135,140].includes(p.grip)?p.grip:null;
+    const grip=recent&&[50,100,113,120,130,135,140,145].includes(p.grip)?p.grip:null;
     set('grip-angle',grip===null?'—':grip+'° · '+(grip===50?'松开指令':'闭合指令'),grip>50?'warn':'');
     const key=JSON.stringify([d.rows,state]);if(key===lastLowerList)return;lastLowerList=key;
     const list=$('lower-targets');list.replaceChildren();
@@ -2335,7 +2347,7 @@ if(typeof document!=='undefined') {
     set('source-value',demo?'演示数据':live?'实时串口':mode==='connecting'?'选择串口中':'等待连接',demo?'warn':live?'good':'');
     set('source-detail',demo?'合成数据 · 非实车':'UART5 · 115200 · 8N1'+(live&&transport==='binary'?' · 二进制 v1':live&&transport==='legacy'?' · 旧版文本':''));
     $('mode-badge').lastElementChild.textContent=demo?'演示模式':(controlReady()?'双向控制':'遥测监视');$('mode-badge').classList.toggle('warn',demo);
-    set('count-label',d.historical?'最近观测目标':'当前画面目标');set('count-value',p||d.historical?String(d.rows.length):'—');set('count-detail',p?d.points.length+' 个具有坐标 · '+(d.rows.length-d.points.length)+' 个坐标未知':'等待上摄像头报文');
+    set('count-label',d.historical?'最近观测目标':p?.upper_partial?'当前遥测显示目标':'当前画面目标');set('count-value',p||d.historical?String(d.rows.length):'—');set('count-detail',p?d.points.length+' 个具有坐标 · '+(d.rows.length-d.points.length)+' 个坐标未知':'等待上摄像头报文');
     const reportedAge=(transport==='binary'?liveUpper?.p.age_ms:p?.age_ms)??null;
     set('age-value',reportedAge===null?'—':reportedAge+' ms',VisionXY.ageExpired(reportedAge)?'warn':'');
     const valid=0;set('valid-value',d.historical?(d.expired?'上次位置 / 已过期':'上次位置 / 等待更新'):d.points.length?'估计位置':p&&!d.fresh?(d.expired?'已过期 / 无帧':d.age===null?'年龄未知 / 无帧':'等待新观测'):'暂无坐标',valid?'good':d.points.length?'warn':'');
@@ -2428,13 +2440,17 @@ if(typeof document!=='undefined') {
     }
     const gripPending=m&&m.held_kind===0&&p.grip>50&&(m.step===40||m.step===60);
     const key3GripPending=first&&m.held_kind===0&&(m.step===104||m.step===204)&&
-      ([120,130,135].includes(p.grip)||(m.step===204&&p.grip===140));
+      ([113,120,130,135,145].includes(p.grip)||(m.step===204&&p.grip===140));
     const gripReason=firstState?.stage===m?.step?firstState?.reason:null;
-    const key3GripMessage=[62,134,135].includes(gripReason)
+    const key3GripMessage=[62,134,135,140,141,142].includes(gripReason)
       ?'夹持记录：'+VisionXY.firstReasons[gripReason]
       :[135,140].includes(p?.grip)?'夹持记录：'+p.grip+'°，等待橙块复验':'夹持记录：已发夹紧指令，等待闭合';
     const released=firstState?.record_version>=3&&firstState.stage===m?.step&&firstState.release_state===1;
-    set('task-counts',released?'':first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':
+    const blackGripReview=key3GripPending&&firstState?.target_kind===2;
+    const blackReturn=first&&m.held_kind===2&&[206,207].includes(m.step);
+    set('task-counts',released?'':blackReturn?'黑块回库 · 跳过下视验载':
+      blackGripReview?'黑块复看原位置 · 下视检查蓝和橙':
+      first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':
       m?'最近 3 帧 · 爪内 '+m.inside+' 帧 · 空爪 '+m.outside+' 帧':'等待任务遥测');
     set('held-object',released?'夹持记录：主控已发松爪指令':key3GripPending?key3GripMessage:m?(m.held_kind===null?'夹持记录：旧固件未提供':gripPending?'夹持记录：已闭爪，等待倒退验收':m.held_kind===0?'夹持记录：空爪':'已持有：'+(VisionXY.kinds[m.held_kind]||'未知类别')+' · 保持夹持'):'夹持记录：遥测未更新，当前状态未知',m&&m.held_kind>0?'good':(key3GripPending||gripPending)?'warn':'');
     for(let n=1;n<=4;n++)$('remote-key'+n).disabled=n===4?!(live&&port&&!closing):!controlReady()||!!sampling.active||(n===3&&!(binaryInfo?.capabilities&0x100));

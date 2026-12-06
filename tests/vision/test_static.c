@@ -348,7 +348,7 @@ static void pursuit_stop_tests(void)
     assert(fabsf(body_motion.forward-50)<.001f);
     frame(0,0,0,0);stopped();stopping_requested();assert(body_motion.forward==0);
     frame(600,0,0,0);assert(fabsf(body_motion.forward-50)<.001f);
-    frame(0,0,0,1);assert(step==40 && servo_angle==120 && body_motion.forward==0);stopped();
+    frame(0,0,0,1);assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && body_motion.forward==0);stopped();
     tick+=500;move();assert(step==RETURN_BACK && task_info.held_kind==VISION_NONE);
     task_emergency_stop();Motor_SetDriveEnabled(1);body_move(50,0,90);motor_process();
     task_stop();stopped();assert(body_motion.forward==0 && body_motion.turn==0);
@@ -485,17 +485,17 @@ static void mission_tests(void)
     /* One positive frame still closes the claw if odometry becomes unavailable. */
     field_map.heading_valid=0;
     frame(0,0,0,1);
-    assert(step==40 && servo_angle==120 && task_info.held_kind==VISION_NONE);stopping_requested();
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);stopping_requested();
     for(i=0;i<30;i++)frame(0,0,0,0);
-    assert(step==RETURN_BACK && servo_angle==120 && task_info.held_kind==VISION_NONE);stopping_requested();
+    assert(step==RETURN_BACK && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);stopping_requested();
     {
         WireFrame live;
         capture_live(&live,true);
         assert(live.payload[0]==60 && live.payload[1]==18 && live.payload[2]==0 && live.payload[3]==0);
     } /* Closed without a confirmed load, and no reverse votes yet. */
     tick+=60000;vision.connected=0;vision.uart_errors++;move();
-    assert(step==RETURN_BACK && servo_angle==120 && task_info.held_kind==VISION_NONE);stopping_requested();
-    key_press(key1_Pin);assert(step==RETURN_BACK && servo_angle==120);
+    assert(step==RETURN_BACK && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);stopping_requested();
+    key_press(key1_Pin);assert(step==RETURN_BACK && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
     key_press(key4_Pin);assert(step==0 && servo_angle==50 && task_info.held_kind==VISION_NONE);stopping_requested();
     simulation_age=0;
 
@@ -505,14 +505,14 @@ static void mission_tests(void)
     cameras(0,0,0,0);task_observe_lower();
     cameras(200,0,0,0);task_observe_lower();
     assert(task_info.inside_frames==1 && task_info.outside_frames==2);
-    move();assert(step==40 && servo_angle==120 && task_info.held_kind==VISION_NONE);stopping_requested();
-    tick+=401;vision.connected=0;vision.uart_errors++;move();assert(step==40 && servo_angle==120);
-    tick+=100;move();assert(step==RETURN_BACK && servo_angle==120);stopping_requested();
+    move();assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);stopping_requested();
+    tick+=401;vision.connected=0;vision.uart_errors++;move();assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
+    tick+=100;move();assert(step==RETURN_BACK && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);stopping_requested();
     key_press(key4_Pin);assert(task_info.held_kind==VISION_NONE && pending_kind==VISION_NONE);
 
     /* A block at the claw need not reappear in the upper camera. */
     key_press(key1_Pin);move();frame(0,0,0,1);
-    assert(step==40 && servo_angle==120 && task_info.held_kind==VISION_NONE);stopping_requested();
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);stopping_requested();
     key_press(key4_Pin);
     /* Stop cancels votes collected before the actuator command. */
     key_press(key1_Pin);move();cameras(200,0,0,1);task_observe_lower();
@@ -613,13 +613,13 @@ static void safety_zone_tests(void)
     stopped();
 
     frame(600,-15,1,1);frame(600,-15,1,1);
-    assert(step==40 && servo_angle==120 && task_info.held_kind==VISION_NONE);
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);
     cameras(600,-15,1,1);
     vision.lower.objects[0].in_safety_zone = 1;
     move();
-    assert(step==40 && servo_angle==120 && pending_kind==VISION_GREEN);
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && pending_kind==VISION_GREEN);
     task_stop();
-    puts("PASS: protected blocks skipped in search and approach, lower ROI cancels pending grip, blue warning preserved, outside target closes at 120 degrees");
+    puts("PASS: protected blocks skipped in search and approach, lower ROI cancels pending grip, blue warning preserved, outside target closes at 113 degrees");
 }
 
 static void grip_verification_tests(void)
@@ -629,7 +629,7 @@ static void grip_verification_tests(void)
     frame(400,0,1,0);
     assert(step==30 && servo_angle==50);
     frame(400,0,1,1);
-    assert(step==40 && servo_angle==120 && task_info.held_kind==VISION_NONE);
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);
     tick+=500;move();
     assert(step==RETURN_BACK && !return_reverse_started && task_info.inside_frames==0);
     move();
@@ -651,13 +651,13 @@ static void grip_verification_tests(void)
     frame(400,0,1,1);
     tick+=401;
     field_map.robot.y=90;move();
-    assert(step==RETURN_BACK && task_info.held_kind==VISION_NONE && servo_angle==120 &&
+    assert(step==RETURN_BACK && task_info.held_kind==VISION_NONE && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG &&
            task_info.reason==TASK_LOWER_WAIT && !task_info.inside_frames && !task_info.outside_frames);
     stopped(); /* Reaching 10 cm does not confirm an expired positive frame. */
     frame(400,0,1,1);
     assert(step==RETURN_FACE && task_info.held_kind==VISION_GREEN);
 
-    frame(400,0,1,0);assert(step==RETURN_FACE && servo_angle==120);
+    frame(400,0,1,0);assert(step==RETURN_FACE && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
     cameras(400,0,1,1);vision.lower.objects[0].kind=VISION_BLACK;move();
     assert(step==RETURN_FACE && task_info.reason==TASK_AMBIGUOUS && task_info.held_kind==VISION_GREEN);
     stopped();
@@ -749,7 +749,7 @@ static void task_target_replay_tests(void)
     field_map_process();move();
     assert(!field_map.points[0].present && active_target==1 && step==30);
     tick+=20;cameras(0,0,0,1);move();
-    assert(step==40 && servo_angle==120 && active_target==1);
+    assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && active_target==1);
     tick+=500;move();move();
     assert(step==RETURN_BACK && return_reverse_started);
     tick+=20;field_map_record(tick,0,1,0);
@@ -900,7 +900,7 @@ static void return_material_tests(void)
     task_start();move();
     frame(0,0,0,1);frame(0,0,0,1);
     tick+=500;move();
-    assert(step==RETURN_BACK && servo_angle==120 && task_info.held_kind==VISION_NONE);
+    assert(step==RETURN_BACK && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind==VISION_NONE);
     stopped();
     field_map.heading_valid=0;move();
     assert(task_info.reason==TASK_RETURN_POSE_WAIT && !return_reverse_started);
@@ -939,7 +939,7 @@ static void return_material_tests(void)
         }
         integrate_return_pose();
     }
-    assert(saw_correction && step==RETURN_CONTACT && servo_angle==120);
+    assert(saw_correction && step==RETURN_CONTACT && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
     travelled=(return_zone->contact_y-field_map.robot.y)*direction;
     stopped();
     assert(travelled<=13.0f && travelled>12.3f);
@@ -960,10 +960,10 @@ static void return_material_tests(void)
     encoder1.speed=encoder2.speed=encoder3.speed=encoder4.speed=0;
     tick+=350;cameras(0,0,0,1);task_observe_lower();
     tick+=350;cameras(0,0,0,1);task_observe_lower();
-    tick+=299;cameras(0,0,0,1);move();assert(step==RETURN_CONTACT && servo_angle==120);
+    tick+=299;cameras(0,0,0,1);move();assert(step==RETURN_CONTACT && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
     angle_body+=0.03f; /* Last raw IMU reading during contact. */
     ++tick;encoder1.last_tick=tick;move();stopped();
-    assert(step==RETURN_RELEASE && servo_angle==120 && !return_push_active);
+    assert(step==RETURN_RELEASE && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && !return_push_active);
     assert(fabsf(field_map.robot.x-contact_x)<.001f && field_map.robot.y==return_zone->contact_y);
     assert(fabsf(return_heading_error(return_zone->yaw))<.001f && !field_map.aligned);
     ++tick;field_map_record(tick,x_body,y_body,angle_body);
@@ -1080,7 +1080,7 @@ static void return_material_tests(void)
     move();assert(step==RETURN_SCAN && body_motion.target_turn==45.0f);
     frame(400,5,0,0);assert(step==30);stopped();
     frame(400,5,0,0);assert(body_motion.target_forward==50.0f);
-    frame(400,5,0,1);frame(400,5,0,1);assert(step==40 && servo_angle==120);
+    frame(400,5,0,1);frame(400,5,0,1);assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG);
     tick+=500;move();assert(step==RETURN_BACK && task_info.held_kind==VISION_NONE);
 
     task_emergency_stop();stopped();
@@ -1277,6 +1277,26 @@ int main(void)
     assert(lower[10]==12 && lower[11]==2 && lower[12]==7 && lower[13]==8);
     wire_vector("full",packet,max_wire);
     assert(field_map.aligned && field_map.count==12 && field_map.points[11].present);
+    vision.upper.count=vision.lower.count=VISION_MAX_OBJECTS;
+    ++vision.upper.frame_id;
+    for (i=12;i<VISION_MAX_OBJECTS;++i) {
+        vision.upper.objects[i]=vision.upper.objects[0];
+        vision.lower.objects[i]=vision.lower.objects[0];
+    }
+    field_map_process();
+    assert(field_map.aligned && field_map.count==VISION_MAX_OBJECTS &&
+           field_map.points[VISION_MAX_OBJECTS-1U].present);
+    max_wire=capture_live(&live,true);
+    upper=live.payload+25; lower=lower_header(&live);
+    assert(live.length<=U5_MAX_PAYLOAD && upper[8]==VISION_OBS_OK &&
+           (upper[9]&U5_PARTIAL) && upper[10]>0 && lower[10]==VISION_MAX_OBJECTS);
+    wire_vector("crowded",packet,max_wire);
+    vision.lower.count=0; vision.lower.status=VISION_OBS_EMPTY;
+    max_wire=capture_live(&live,true);
+    assert(live.payload[35]>12);
+    wire_vector("wide_upper",packet,max_wire);
+    vision.upper.count=vision.lower.count=12;
+    vision.lower.status=VISION_OBS_OK;
     reset_wire();
     vision.upper.age_ms=218;vision.upper.updated_ms=tick-182;vision.upper.fresh=1;
     capture_live(&live,true);upper=live.payload+25;

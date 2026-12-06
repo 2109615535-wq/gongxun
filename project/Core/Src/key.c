@@ -8,7 +8,7 @@ static uint8_t key_sample;
 static uint8_t key_state;
 static uint8_t key_down;
 static uint8_t key_up;
-int16_t servo_angle = (int16_t)SERVO_ANGLE_MIN;
+int16_t servo_angle = (int16_t)SERVO_BOOT_ANGLE;
 
 static void key_run(void);
 
@@ -47,12 +47,12 @@ static uint8_t key_dispatch(uint8_t keys, uint8_t source)
         const uint8_t first = first_delivery_controls();
         task_emergency_stop();
         if (first) { first_delivery_stop(source); return 0; }
-        if (keys & KEY_2) task_start_hui_ku(source, HUI_START_KEY4_HELD);
+        if (!SERVO_KEY_TEST && (keys & KEY_2)) task_start_hui_ku(source, HUI_START_KEY4_HELD);
         hui_ku_end(source);
         return 0;
     }
     if (Key_Read() & KEY_4) {
-        if (keys & KEY_2) task_start_hui_ku(source, HUI_START_KEY4_HELD);
+        if (!SERVO_KEY_TEST && (keys & KEY_2)) task_start_hui_ku(source, HUI_START_KEY4_HELD);
         return HUI_START_KEY4_HELD;
     }
     if (first_delivery_controls()) return HUI_START_BUSY;
@@ -61,8 +61,18 @@ static uint8_t key_dispatch(uint8_t keys, uint8_t source)
         task_start();
         return 0;
     }
+#if SERVO_KEY_TEST
+    if (keys & (KEY_2 | KEY_3)) {
+        int16_t angle = servo_angle + ((keys & KEY_2) ? -5 : 5);
+        if (angle < SERVO_ANGLE_MIN) angle = (int16_t)SERVO_ANGLE_MIN;
+        else if (angle > SERVO_ANGLE_MAX) angle = (int16_t)SERVO_ANGLE_MAX;
+        task_set_claw(angle);
+        return 0;
+    }
+#else
     if (keys & KEY_2) return task_start_hui_ku(source, HUI_START_OK);
     if (keys & KEY_3) return first_delivery_start(source);
+#endif
     return 1;
 }
 

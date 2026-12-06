@@ -52,17 +52,29 @@ assert.equal(end.released_count,1);
 assert(!rows.some(row=>row.type==='DELIVERY'));
 function expectGripWait(steps,trip,gripStage,returnStage){
   const closed=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===47);
-  const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===134);
-  const settling=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===135);
-  const recheck=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===62);
+  const black=closed?.target_kind===2;
+  const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?140:134));
+  const settling=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?141:135));
+  const recheck=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?142:62));
   const returning=steps.find(r=>r.trip===trip&&r.from===gripStage&&r.stage===returnStage);
   assert(closed&&backing&&settling&&recheck&&returning&&closed.cargo===0&&recheck.cargo===0&&returning.cargo>0);
   assert.equal(backing.relative_ms-closed.relative_ms,300);
   assert(backing.tick<settling.tick&&settling.tick<recheck.tick);
-  assert(Math.abs(Math.hypot(settling.x-backing.x,settling.y-backing.y)-5)<.1);
+  assert(Math.abs(Math.hypot(settling.x-backing.x,settling.y-backing.y)-(black?15:5))<.1);
   assert(returning.relative_ms>recheck.relative_ms);
+  if(black){
+    const advance=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===203&&r.reason===139);
+    assert(advance&&advance.tick<closed.tick&&returning.cargo===2);
+    assert(Math.abs(Math.hypot(closed.x-advance.x,closed.y-advance.y)-5)<.1);
+  }
 }
 expectGripWait(rows,1,104,106);
+{
+  const crowded=taggedRun(fixtures,'DENSE_LOWER').trimEnd().split('\n').map(JSON.parse);
+  const frames=crowded.filter(row=>row.type==='LOWER_DIAG').flatMap(row=>row.frames);
+  assert.deepEqual(frames.map(frame=>frame.objects.length),[24,24,24]);
+  assert(frames.every(frame=>frame.in_window&&frame.vote===2));
+}
 const plans=rows.filter(row=>row.type==='PLAN');
 assert(plans.some(row=>row.stage===103&&row.next_kind===1));
 assert(plans.some(row=>row.stage===106&&row.next_kind===3&&

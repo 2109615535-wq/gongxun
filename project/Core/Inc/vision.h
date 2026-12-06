@@ -4,11 +4,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "stm32f4xx_hal.h"
+#include "vision_simple.h"
 
 /* vision_simple_v3/v4 (RV3/RV4), USART6: PC6 TX / PC7 RX, 115200 8N1.
  * Application APIs and result reads belong to the main loop, never an ISR.
  * Results are updated/expired by vision_process() every 5 ms. */
-#define VISION_MAX_OBJECTS 12U
+#define VISION_MAX_OBJECTS VSP_MAX_OBJECTS
 #define VISION_GREEN_MASK  1U
 #define VISION_BLACK_MASK  2U
 #define VISION_ORANGE_MASK 4U

@@ -58,7 +58,7 @@ int main(void)
     cameras(100, 40, 0, 0); task_approach();
     assert(near_align_state == 2 && body_motion.target_forward == 50);
     cameras(100, 40, 0, 1); move();
-    assert(step == 40 && servo_angle == 120 && task_info.held_kind == VISION_NONE);
+    assert(step == 40 && servo_angle == SERVO_GREEN_ORANGE_GRIP_DEG && task_info.held_kind == VISION_NONE);
     stopped(); /* ROI still takes priority over alignment and chasing. */
 
     /* New map point resets the quota; heading loss does not. */

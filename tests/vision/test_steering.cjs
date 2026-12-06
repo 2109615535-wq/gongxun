@@ -100,6 +100,12 @@ function checkFirmwareVectors(vectorPath) {
   assert.equal(full.objects[0].raw_y_mm, 65535);
   assert.equal(full.lower.objects[11].zone_kind, 8);
   assert.equal(full.lower.objects[11].object_inside, 1);
+  const crowded = read('crowded', 1).data;
+  assert.equal(crowded.upper_partial, true);
+  assert.equal(crowded.status, 0);
+  assert.equal(crowded.lower.objects.length, 24);
+  const wideUpper = read('wide_upper', 1).data;
+  assert(wideUpper.objects.length > 12 && wideUpper.upper_partial);
 
   const heartbeat = read('heartbeat', 1);
   assert.equal(heartbeat.wire_bytes, 39);
