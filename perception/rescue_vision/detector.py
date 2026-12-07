@@ -39,12 +39,17 @@ def restore_boxes(boxes, transform, shape):
 
 
 def box_iou(a, b):
-    a, b = np.asarray(a), np.asarray(b)
-    lo, hi = np.maximum(a[:2], b[:2]), np.minimum(a[2:], b[2:])
-    intersection = np.prod(np.maximum(0, hi-lo))
-    area_a = np.prod(np.maximum(0, a[2:]-a[:2]))
-    area_b = np.prod(np.maximum(0, b[2:]-b[:2]))
-    return float(intersection/max(area_a+area_b-intersection, 1e-9))
+    # Most box pairs in a dense frame are disjoint. Avoid array allocation per pair.
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    if width <= 0:
+        return 0.0
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if height <= 0:
+        return 0.0
+    intersection = width * height
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    return float(intersection / max(area_a + area_b - intersection, 1e-9))
 
 
 def nms(boxes, scores, threshold):

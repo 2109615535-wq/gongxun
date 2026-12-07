@@ -148,7 +148,9 @@ GPIO选择对应USART复用功能，开启接收中断或DMA。复用现有HAL�
 - 红方伤员安全区为 `red_casualty_zone`（7）。
 - 蓝方伤员安全区为 `blue_casualty_zone`（8）。
 
-双视配置过滤 `gripper`（4）和 `gripper_closed`（9）。同类多个目标各占一个条目。类别顺序和字段示例见[简易协议](stm32/SIMPLE_PROTOCOL.md)。
+上视识别普通物资、核心物资、伤员、危险物块和四种安全区，下视只识别这四类物块。双视按模型原始类别编号过滤夹爪本体，下视夹爪 ROI 仍可核验其中的物块。安全区观测和入仓判断使用上视画面。
+
+网页、`/api/status` 和 `observations.jsonl` 逐个保留通过置信度筛选和去重的物块，同类多个物块各占一条。每路启用的类别可在 `model.camera_classes` 查看。现役 RV4 串口每路每帧仍最多携带 12 个目标，超过时发送 `overflow,0`。类别顺序和字段示例见[简易协议](stm32/SIMPLE_PROTOCOL.md)。
 
 ## 5. 双视启动与 UART6 / OLED 联调
 

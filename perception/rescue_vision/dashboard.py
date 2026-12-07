@@ -21,6 +21,8 @@ from .board_detector import ExistingUltralyticsDetector, apply_uvc_controls, ver
 from .dataset_recording import DatasetRecorder
 from .dashboard_state import DashboardState
 from .dual import CameraPerception, ROLES, load_camera_calibration, load_dual_config
+from .types import TARGET_TYPES
+from .zone_layout import ZONES
 from .runtime import LatestFrame
 from .serial_recording import SerialRecorder
 # as给导入函数起别名，encode_simple明确表示这里使用的是简易协议编码器。
@@ -32,6 +34,16 @@ from .task_protocol import MAX_LINE as TASK_MAX_LINE, decode as decode_task, enc
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = Path(__file__).with_name("web")
+
+
+def camera_class_ids(names, role, excluded=()):
+    """Map this camera's enabled labels to the original YOLO output channels."""
+    required = set(TARGET_TYPES) | (ZONES if role == "upper" else set())
+    model_ids = {names[i]: i for i in range(len(names))}
+    missing = required - model_ids.keys()
+    if missing:
+        raise ValueError(f"{role} camera model is missing classes: {sorted(missing)}")
+    return {name: index for name, index in model_ids.items() if name in required and name not in excluded}
 
 
 def apply_cpu_affinity(cores):
@@ -244,14 +256,20 @@ class DualRuntime:
                 groups = [[role] for role in roles]
             else:
                 groups = [roles]
+            camera_classes = {}
             for group in groups:
                 config = dict(self.config)
                 if len(groups) > 1:
                     config["rknn_core_mask"] = self.config["cameras"][group[0]].get("rknn_core_mask", config["rknn_core_mask"])
                 detector, predict, metadata = self.create_detector(config)
-                detectors.append((detector, predict, group))
+                predictors = {}
+                detectors.append((detector, predictors, group))
+                for role in group:
+                    ids = camera_class_ids(metadata["classes"], role, config.get("excluded_detection_classes", ()))
+                    predictors[role] = partial(predict, classes=list(ids.values()))
+                    camera_classes[role] = list(ids)
             with self.state.lock:
-                self.state.model = dict(metadata, status="READY", workers=len(detectors))
+                self.state.model = dict(metadata, status="READY", workers=len(detectors), camera_classes=camera_classes)
             if len(detectors) == 1:
                 self.infer_frames(*detectors[0])
             else:
@@ -274,7 +292,7 @@ class DualRuntime:
                 if isinstance(detector, ExistingUltralyticsDetector):
                     detector.close()
 
-    def infer_frames(self, detector, predict, roles):
+    def infer_frames(self, detector, predictors, roles):
         sequences = dict.fromkeys(roles, -1)
         while not self.stop.is_set():
             for role in roles:
@@ -293,7 +311,7 @@ class DualRuntime:
                     session.reset()
                 started = time.monotonic()
                 try:
-                    detections = predict(frame)
+                    detections = predictors[role](frame)
                     result = session.process(frame, detections, captured, time.monotonic(), task)
                     done = time.monotonic()
                     self.processing_times[role].append(done)

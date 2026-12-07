@@ -13,6 +13,9 @@ import numpy as np
 from .types import TARGET_TYPES
 
 
+# A 640px YOLO11 input has one prediction per cell at strides 8, 16 and 32.
+YOLO_640_CANDIDATES = 80**2 + 40**2 + 20**2
+
 UVC_CONTROL_VALUES = {"auto_exposure": (1, 3), "exposure_time_absolute": range(1, 5001),
                       "exposure_dynamic_framerate": (0, 1), "backlight_compensation": (0, 1, 2)}
 
@@ -50,7 +53,7 @@ def decode_existing_output(outputs, class_count, confidence, nms_iou, allowed_cl
         raise ValueError("Expected one decoded Ultralytics RKNN output")
     output = np.asarray(outputs[0])
     if (output.ndim != 3 or output.shape[:2] != (1, 4 + class_count) or
-            output.shape[2] != 8400 or not np.isfinite(output).all()):
+            output.shape[2] != YOLO_640_CANDIDATES or not np.isfinite(output).all()):
         raise ValueError("Existing RKNN output shape or values differ from metadata")
     predictions = output[0].T.astype(np.float32)
     classes = predictions[:, 4:].argmax(axis=1)
@@ -67,7 +70,7 @@ def decode_existing_output(outputs, class_count, confidence, nms_iou, allowed_cl
     for category in np.unique(classes):
         subset = np.flatnonzero(classes == category)
         kept.extend(subset[nms(boxes[subset], scores[subset], nms_iou)])
-    kept = sorted(kept, key=lambda index: -scores[index])[:300]
+    kept.sort(key=lambda index: -scores[index])
     return boxes[kept], classes[kept], scores[kept]
 
 
@@ -168,10 +171,11 @@ class ExistingUltralyticsDetector:
             cv2.setNumThreads(1)
         self.model = YOLO(str(directory), task="detect")
 
-    def predict(self, image):
+    def predict(self, image, *, classes=None):
         from .session import detections_from_arrays
         if self.closed:
             raise RuntimeError("Detector already closed")
+        allowed = self.allowed_classes if classes is None else classes
         if self.rknn_model is not None:
             from .detector import letterbox, restore_boxes
             started = time.monotonic()
@@ -184,7 +188,7 @@ class ExistingUltralyticsDetector:
                 raise RuntimeError("Existing RKNN inference failed")
             boxes, classes, scores = decode_existing_output(outputs, len(self.names),
                                                             self.config["confidence"], self.config["nms_iou"],
-                                                            self.allowed_classes)
+                                                            allowed)
             boxes = restore_boxes(boxes, transform, image.shape)
             valid = (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
             result = detections_from_arrays(boxes[valid], scores[valid], classes[valid], self.names)
@@ -195,7 +199,7 @@ class ExistingUltralyticsDetector:
             return result
         result = self.model.predict(image, imgsz=640, rect=False, device="cpu",
                                     conf=self.config["confidence"], iou=self.config["nms_iou"],
-                                    classes=self.allowed_classes, verbose=False)[0]
+                                    classes=allowed, max_det=YOLO_640_CANDIDATES, verbose=False)[0]
         names = [result.names[i] for i in range(len(result.names))]
         if names != self.names:
             raise ValueError("Runtime class map differs from inspected metadata")

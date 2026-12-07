@@ -4,8 +4,6 @@ const names = {
   core_material: "核心物资",
   casualty: "伤员",
   hazard: "危险目标",
-  gripper: "夹爪",
-  gripper_closed: "闭合夹爪",
   red_material_zone: "红方物资区",
   red_casualty_zone: "红方伤员区",
   blue_material_zone: "蓝方物资区",
@@ -151,7 +149,7 @@ function renderCamera(role, camera) {
   const targetLabel = point ? ` · ${names[target.name] || target.name}${target.target_id ? ` #${target.target_id}` : ""}` : "";
   byId(`${role}-quality`).textContent = point ? `位置${targetLabel}` : qualities[quality] || "等待加载标定";
   byId(`${role}-inference`).textContent = Number.isFinite(camera.inference_ms)
-    ? `检测 ${Number.isFinite(camera.processing_hz) ? camera.processing_hz.toFixed(1) : "—"} Hz · 画面 ${Number.isFinite(camera.info?.preview_hz) ? camera.info.preview_hz.toFixed(1) : "—"} Hz`
+    ? `目标 ${camera.detections?.length ?? 0} 个 · 检测 ${Number.isFinite(camera.processing_hz) ? camera.processing_hz.toFixed(1) : "—"} Hz · 画面 ${Number.isFinite(camera.info?.preview_hz) ? camera.info.preview_hz.toFixed(1) : "—"} Hz`
     : "推理 —";
   byId(`${role}-inference`).title = Number.isFinite(camera.inference_ms)
     ? `最近处理 ${Math.round(camera.inference_ms)} ms · 采集 ${Number.isFinite(camera.info?.capture_hz) ? camera.info.capture_hz.toFixed(1) : "—"} Hz`

@@ -13,6 +13,7 @@ import time
 import cv2
 import numpy as np
 
+from .board_detector import YOLO_640_CANDIDATES
 from .detector import box_iou
 from .geometry import GroundCalibration, green_contact, touches_border
 from .runtime import LatestFrame
@@ -281,9 +282,10 @@ class YoloDetector:
         self.metadata = {"backend": "YOLO_PT", "weights": str(weights.resolve()),
                          "weights_sha256": sha256(weights), "classes": names, "device": device}
 
-    def __call__(self, image):
+    def __call__(self, image, *, classes=None):
         result = self.model.predict(source=image, imgsz=640, conf=self.confidence,
-                                    iou=.45, device=self.device, classes=self.allowed_classes,
+                                    iou=.45, device=self.device, classes=self.allowed_classes if classes is None else classes,
+                                    max_det=YOLO_640_CANDIDATES,
                                     verbose=False, save=False)[0]
         return [Detection(result.names[int(box.cls.item())], float(box.conf.item()),
                           tuple(float(x) for x in box.xyxy.cpu().numpy()[0]))
