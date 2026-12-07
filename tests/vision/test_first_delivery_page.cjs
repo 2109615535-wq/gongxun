@@ -100,6 +100,26 @@ expectGripWait(rows,1,104,106);
   assert(V.recordedFieldAt(incomplete,sample.meta.start_tick,time(motions[1])).missing);
   console.log('PASS: timestamped map replay reconstructs add, move, delete, pose and live upper overlay');
 }
+{
+  const pair=taggedRun(fixtures,'PAIR_PARTNER').trimEnd().split('\n').map(JSON.parse);
+  const pickups=pair.filter(row=>row.type==='PICKUP');
+  const plan=pickups.find(row=>row.event===0&&row.target_kind===2&&row.mate_kind===1);
+  assert(plan && plan.separation_cm<=10 && plan.depth_cm<=4 && plan.blockers===0);
+  assert(Math.abs(plan.expected-11.7)<.0001 && Math.abs(plan.weight-plan.expected/plan.seconds)<.00001);
+  const received=pickups.find(row=>row.event===2&&row.trip===2);
+  assert(received&&received.target_kind===1&&received.mate_kind===2&&received.received===1);
+  const scene=V.recordedFieldAt(pair.filter(row=>Number.isInteger(row.seq)),pair[0].start_tick,received.relative_ms);
+  assert.equal(scene.pickup.received,1);
+  console.log('PASS: planned black/green pair, geometric and scoring fields, green-only receipt replay and export');
+}
+{
+  const entry=taggedRun(fixtures,'PICKUP_ENTRY').trimEnd().split('\n').map(JSON.parse);
+  const blocked=entry.find(row=>row.type==='PICKUP'&&row.event===3);
+  const opened=entry.find(row=>row.type==='PICKUP'&&row.event===4);
+  assert(blocked&&blocked.target_kind===3&&blocked.blockers>=1&&opened&&opened.seq>blocked.seq);
+  assert(entry.some(row=>row.first_delivery&&row.stage===201&&row.reason===144));
+  console.log('PASS: real detour blockage and a newly usable entrance are exported in order');
+}
 const plans=rows.filter(row=>row.type==='PLAN');
 assert(plans.some(row=>row.stage===103&&row.next_kind===1));
 assert(plans.some(row=>row.stage===106&&row.next_kind===3&&

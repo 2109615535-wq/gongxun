@@ -44,6 +44,9 @@
 #define FD_REAR 16.0f
 #define FD_PAD 1.0f
 #define FD_PATH_HALF_CM 5.0f
+#define FD_PAIR_DISTANCE_CM 10.0f
+#define FD_PAIR_DEPTH_CM 4.0f
+#define FD_MAP_DUPLICATE_CM 3.0f
 #define FD_DETOUR_OFFSET_CM 12.0f
 #define FD_BRAKE 4.0f
 #define FD_BAY_HALF_WIDTH 33.0f
@@ -89,11 +92,13 @@ enum {
     FD_ORANGE_RECHECK_EMPTY, FD_ORANGE_RECHECK_TIMEOUT, FD_ROUTE_RECHECK,
     FD_GRIP_BACK, FD_GRIP_BACK_SETTLE, FD_ROUTE_RECHECK_TIMEOUT,
     FD_ORANGE_ADVANCE, FD_ORANGE_ADVANCE_LOOK,
-    FD_BLACK_ADVANCE, FD_BLACK_GRIP_BACK, FD_BLACK_GRIP_SETTLE, FD_BLACK_GRIP_LOOK, FD_BLACK_GRIP_RETRY
+    FD_BLACK_ADVANCE, FD_BLACK_GRIP_BACK, FD_BLACK_GRIP_SETTLE, FD_BLACK_GRIP_LOOK, FD_BLACK_GRIP_RETRY,
+    FD_ENTRY_FAILED
 };
 enum { FD_RUNNING, FD_SUCCESS, FD_PROTECTED, FD_INTERRUPTED=4 };
 enum { FD_NO_PATH, FD_DIRECT, FD_LEFT, FD_RIGHT, FD_SWITCH };
 enum { FD_NEXT_NONE, FD_NEXT_OBJECT, FD_NEXT_POINT, FD_NEXT_BAY, FD_NEXT_INSERT };
+enum { FD_PICKUP_PLAN, FD_PICKUP_PARTNER, FD_PICKUP_LOADED, FD_PICKUP_BLOCKED, FD_PICKUP_OPEN, FD_PICKUP_OPTION };
 enum { FD_RECOVERY_IDLE, FD_RECOVERY_BACK, FD_RECOVERY_RECHECK, FD_RECOVERY_FIND,
        FD_RECOVERY_OPEN, FD_RECOVERY_SETTLE, FD_RECOVERY_ADVANCE };
 enum { FD_MOUTH_IDLE, FD_MOUTH_SIDESTEP, FD_MOUTH_CHECK };
@@ -120,8 +125,17 @@ static const FdTarget no_target={{0,0},NULL,FLT_MAX,0};
 typedef struct { FdPoint point; uint32_t track; } FdPickupTarget;
 typedef struct {
     FdPickupTarget target;
+    float separation,depth;
+    uint8_t kind,visible;
+} FdPartner;
+typedef struct {
+    const VisionObject *item;
+    FdPoint point;
+} FdPickupLeg;
+typedef struct {
+    FdPickupTarget target;
     FdPoint car,blocker;
-    uint8_t kind,block_kind,clear_frames;
+    uint8_t kind,block_kind,clear_frames,tried_entry;
 } FdDeferredRoute;
 typedef struct { FdPoint next,goal; uint8_t stage,kind; } FdPlan;
 typedef struct { VisionKind kind; uint16_t kinds; uint8_t count; } FdMouth;
@@ -136,7 +150,9 @@ typedef struct {
     FdPoint point;
     float seconds, probability, weight, outbound_cm, return_cm;
     uint32_t frame;
-    uint8_t kind, zone, origin, route, return_route, value;
+    uint32_t track;
+    FdPartner partner;
+    uint8_t kind, zone, origin, route, return_route, value, blockers;
     uint16_t rejected;
 } FdChoice;
 static const FdChoice no_choice;
@@ -197,6 +213,9 @@ static struct {
     uint32_t started,entered,epoch,now,upper_frame,lower_frame,wait_since,dock_age,dock_frame;
     uint32_t approach_aim_at,recheck_since,grip_started,mouth_checked_after,route_recheck_since;
     uint8_t orange_recheck, orange_outside_frames;
+    FdPartner partner;
+    FdPoint detour_entry,detour_end;
+    uint8_t detour_tried,grip_count;
     uint32_t evidence;
     uint32_t logged_target_track;
     uint8_t logged_target_kind,logged_pickup_locked;
@@ -220,6 +239,9 @@ static void fd_log_lower(void);
 static void fd_log_mouth_reverse(uint8_t event,const FdMouth *mouth);
 static uint8_t fd_field_object(FdPoint p);
 static uint8_t fd_pick_blocked_target(void);
+static uint8_t fd_route_blockage_confirmed(void);
+static void fd_log_pickup(uint8_t event,FdChoice choice,uint8_t count);
+static FdPickupLeg fd_live_partner(const VisionObject *primary);
 static uint8_t fd_omitted(VisionKind kind,FdPoint p);
 static void fd_run_other(void);
 static void fd_choose_block(FdObstacle block,FdMouth mouth,uint8_t known,const VisionObject *target);
@@ -236,6 +258,21 @@ static void fd_choose_zone(VisionKind kind)
 }
 
 static float fd_dist(FdPoint a,FdPoint b) { return hypotf(a.x-b.x,a.y-b.y); }
+static FdPoint fd_midpoint(FdPoint a,FdPoint b)
+{
+    return (FdPoint){(a.x+b.x)*.5f,(a.y+b.y)*.5f};
+}
+
+static uint8_t fd_pair_geometry(FdPoint a,FdPoint b,FdPoint entry,float *separation,float *depth)
+{
+    const FdPoint center=fd_midpoint(a,b);
+    const float dx=b.x-a.x,dy=b.y-a.y;
+    const float yaw=fd_dist(entry,center)>.01f?
+        atan2f(center.x-entry.x,center.y-entry.y):field_map.robot.yaw;
+    *separation=hypotf(dx,dy);
+    *depth=dx*sinf(yaw)+dy*cosf(yaw);
+    return *separation<=FD_PAIR_DISTANCE_CM+.0001f && fabsf(*depth)<=FD_PAIR_DEPTH_CM+.0001f;
+}
 static FdPoint fd_car(void) { return (FdPoint){field_map.robot.x,field_map.robot.y}; }
 static float fd_wrap(float a) { return atan2f(sinf(a),cosf(a)); }
 
@@ -483,10 +520,12 @@ static uint8_t fd_cargo_matches(uint8_t count,uint16_t kinds)
 {
     const VisionKind target=mission.target_kind;
     const uint16_t material=(1U<<VISION_GREEN)|(1U<<VISION_BLACK);
-    if (target<VISION_GREEN || target>VISION_ORANGE || !(kinds&(1U<<target))) return 0;
-    if (mission.trip==1) return target==VISION_GREEN && count==1;
+    if (target<VISION_GREEN || target>VISION_ORANGE) return 0;
+    if (mission.trip==1) return target==VISION_GREEN && count==1 && kinds==(1U<<target);
     if (target==VISION_ORANGE) return count>0 && kinds==(1U<<VISION_ORANGE);
-    return count<=3 && !(kinds&~material);
+    if (kinds&~material) return 0;
+    if (kinds&(1U<<target)) return count<=3;
+    return !mission.loaded && mission.partner.kind && count==1 && kinds==(1U<<mission.partner.kind);
 }
 
 static void fd_save_lower(FdLowerSample *sample,const VisionObservation *o,FdMouth mouth)
@@ -544,14 +583,15 @@ static uint8_t fd_lower_vote(const FdLowerSample *sample,uint32_t now)
     return fd_cargo_matches(sample->roi_count,sample->roi_kinds)?FD_LOWER_MATCH:FD_LOWER_NO_VOTE;
 }
 
-static uint16_t fd_confirmed_cargo(void)
+static FdMouth fd_confirmed_cargo(void)
 {
     unsigned i=mission.lower_count;
     while (i) {
         const FdLowerSample *sample=&mission.lower_samples[--i];
-        if (fd_lower_vote(sample,mission.now)==FD_LOWER_MATCH) return sample->roi_kinds;
+        if (fd_lower_vote(sample,mission.now)==FD_LOWER_MATCH)
+            return (FdMouth){(VisionKind)sample->kind,sample->roi_kinds,sample->roi_count};
     }
-    return 0;
+    return (FdMouth){VISION_NONE,0,0};
 }
 
 static uint8_t fd_lower_window_after(uint32_t since)
@@ -747,8 +787,8 @@ static float fd_blue_progress(FdPoint a,FdPoint b,const VisionObject *target,
     return best;
 }
 
-static uint8_t fd_block_except(FdPoint a,FdPoint b,uint8_t loaded,const VisionObject *target,
-                               const FdObstacle *except)
+static uint8_t fd_block_pickup(FdPoint a,FdPoint b,uint8_t loaded,const VisionObject *target,
+                                const VisionObject *partner,const FdObstacle *except)
 {
     const VisionObservation *o=&vision.upper;
     const VisionObject *moved=except?fd_upper_item(except->frame,except->upper_slot):NULL;
@@ -759,7 +799,7 @@ static uint8_t fd_block_except(FdPoint a,FdPoint b,uint8_t loaded,const VisionOb
             const VisionObject *v=&o->objects[i];
             FdPoint p;
             float u;
-            if (v==target || v==moved || v->kind<VISION_GREEN || v->kind>=VISION_BLUE ||
+            if (v==target || v==partner || v==moved || v->kind<VISION_GREEN || v->kind>=VISION_BLUE ||
                 v->in_roi || !fd_world(v,&p)) continue;
             if (loaded && mission.loaded &&
                 (v->kind==mission.target_kind || (mission.held_kinds&(1U<<v->kind)))) {
@@ -777,6 +817,51 @@ static uint8_t fd_block_except(FdPoint a,FdPoint b,uint8_t loaded,const VisionOb
     return 1;
 }
 
+static uint8_t fd_block_except(FdPoint a,FdPoint b,uint8_t loaded,const VisionObject *target,
+                                const FdObstacle *except)
+{
+    return fd_block_pickup(a,b,loaded,target,NULL,except);
+}
+
+/* Count physical blockers along the original pickup corridor, before routing
+ * around or moving anything. Unlocated detections do not enter geometry. */
+static uint8_t fd_pickup_blockers(FdPoint a,FdPoint b,const VisionObject *target,
+                                  const VisionObject *partner)
+{
+    FdPoint blue[VISION_MAX_OBJECTS];
+    uint32_t blue_track[VISION_MAX_OBJECTS];
+    unsigned i,j,blues=0,count=0;
+    for (i=0;mission.upper_ready && i<vision.upper.count;++i) {
+        const VisionObject *v=&vision.upper.objects[i];
+        FdPoint p;
+        if (v==target || v==partner || v->kind<VISION_GREEN || v->kind>VISION_BLUE ||
+            v->in_roi || !fd_world(v,&p)) continue;
+        if (v->kind==VISION_BLUE) {
+            blue[blues]=p;
+            blue_track[blues++]=fd_upper_track(i);
+        }
+        if (fd_block_progress(a,b,p)!=FLT_MAX) ++count;
+    }
+    for (i=0;i<field_material_map.count;++i) {
+        const FieldMaterial *m=&field_material_map.points[i];
+        const FdPoint p={m->x,m->y};
+        if (m->kind!=VISION_BLUE || fd_material_item(i) || fd_block_progress(a,b,p)==FLT_MAX) continue;
+        for (j=0;j<blues;++j) {
+            if ((m->track_id && m->track_id==blue_track[j]) ||
+                fd_dist(p,blue[j])<=FD_MAP_DUPLICATE_CM) break;
+        }
+        if (j<blues) continue;
+        for (j=0;j<i;++j) {
+            const FieldMaterial *earlier=&field_material_map.points[j];
+            const FdPoint q={earlier->x,earlier->y};
+            if (earlier->kind==VISION_BLUE && (!m->track_id || m->track_id==earlier->track_id) &&
+                fd_dist(p,q)<=FD_PATH_HALF_CM && fd_block_progress(a,b,q)!=FLT_MAX) break;
+        }
+        if (j==i) ++count;
+    }
+    return (uint8_t)count;
+}
+
 static uint8_t fd_block_in_segment(FdPoint a,FdPoint b,uint8_t loaded,const VisionObject *target)
 {
     return fd_block_except(a,b,loaded,target,NULL);
@@ -788,8 +873,8 @@ static uint8_t fd_bay_in_segment(FdPoint a,FdPoint b)
            fd_box(a,b,150-FD_BAY_HALF_WIDTH,150+FD_BAY_HALF_WIDTH,300-FD_BAY_DEPTH,300);
 }
 
-static uint16_t fd_leg_rejection(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turning,
-                                 const VisionObject *target,float margin,const FdObstacle *except)
+static uint16_t fd_pickup_leg_rejection(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turning,
+    const VisionObject *target,const VisionObject *partner,float margin,const FdObstacle *except)
 {
     float dx=b.x-a.x,dy=b.y-a.y,length=hypotf(dx,dy),radius=fd_radius(loaded);
     float s=fabsf(sinf(yaw)),c=fabsf(cosf(yaw)),reach=fmaxf(FD_REAR,loaded?FD_LOAD_NOSE:FD_NOSE);
@@ -802,9 +887,15 @@ static uint16_t fd_leg_rejection(FdPoint a,FdPoint b,uint8_t loaded,float yaw,ui
     if (fminf(a.x,b.x)<mx || fmaxf(a.x,b.x)>300-mx || fminf(a.y,b.y)<my || fmaxf(a.y,b.y)>300-my)
         return FD_REJ_EDGE;
     if (fd_bay_in_segment(a,b)) return FD_REJ_BAY;
-    if (fd_block_except(a,b,loaded,target,except))
+    if (fd_block_pickup(a,b,loaded,target,partner,except))
         return mission.block_kind==VISION_BLUE?FD_REJ_BLUE:FD_REJ_OBJECT;
     return 0;
+}
+
+static uint16_t fd_leg_rejection(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turning,
+                                  const VisionObject *target,float margin,const FdObstacle *except)
+{
+    return fd_pickup_leg_rejection(a,b,loaded,yaw,turning,target,NULL,margin,except);
 }
 
 static uint8_t fd_leg_with_margin(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turning,
@@ -819,17 +910,25 @@ static uint8_t fd_leg(FdPoint a,FdPoint b,uint8_t loaded,float yaw,uint8_t turni
     return fd_leg_with_margin(a,b,loaded,yaw,turning,target,FD_BRAKE,NULL);
 }
 
-static FdRoute fd_route_except(FdPoint a,FdPoint goal,uint8_t loaded,const VisionObject *target,
-                              float goal_margin,const FdObstacle *except)
+static FdRoute fd_route_pickup(FdPoint a,FdPoint goal,uint8_t loaded,const VisionObject *target,
+                               float goal_margin,const FdObstacle *except,const FdPickupLeg *partner)
 {
     FdRoute best={{0,0},FLT_MAX,FD_NO_PATH,0};
     float yaw=field_map.robot.yaw,dist=fd_dist(a,goal);
     FdPoint dir,block;
+    const VisionObject *mate=partner?partner->item:NULL;
+    const FdPoint primary=partner?(FdPoint){2*goal.x-partner->point.x,2*goal.y-partner->point.y}:goal;
+    float separation,depth;
     VisionKind block_kind;
     int side;
     mission.block_found=0;
-    best.rejected=fd_leg_rejection(a,goal,loaded,yaw,0,target,goal_margin,except);
-    if (!best.rejected) return (FdRoute){goal,dist,FD_DIRECT,0};
+    best.rejected=fd_pickup_leg_rejection(a,goal,loaded,yaw,0,target,mate,goal_margin,except);
+    if (!best.rejected) {
+        if (!partner || loaded || fd_pair_geometry(primary,partner->point,a,&separation,&depth))
+            return (FdRoute){goal,dist,FD_DIRECT,0};
+        best.rejected=FD_REJ_VIA;
+        return best;
+    }
     if (!mission.block_found || dist<1) return best;
     block=mission.blocked; block_kind=mission.block_kind;
     dir=(FdPoint){(goal.x-a.x)/dist,(goal.y-a.y)/dist};
@@ -839,13 +938,21 @@ static FdRoute fd_route_except(FdPoint a,FdPoint goal,uint8_t loaded,const Visio
         float via=fd_dist(a,p)+fd_dist(p,goal);
         uint16_t rejected;
         if (via>=best.length) continue;
-        rejected=fd_leg_rejection(a,p,loaded,yaw,0,target,FD_BRAKE,except);
-        if (!rejected) rejected=fd_leg_rejection(p,goal,loaded,yaw,0,target,goal_margin,except);
+        rejected=fd_leg_rejection(a,p,loaded,yaw,0,partner&&!loaded?NULL:target,FD_BRAKE,except);
+        if (!rejected && partner && !loaded && !fd_pair_geometry(primary,partner->point,p,&separation,&depth))
+            rejected=FD_REJ_VIA;
+        if (!rejected) rejected=fd_pickup_leg_rejection(p,goal,loaded,yaw,0,target,mate,goal_margin,except);
         if (!rejected) best=(FdRoute){p,via,side<0?FD_LEFT:FD_RIGHT,0};
         else if (!best.mode) best.rejected|=rejected;
     }
     mission.block_found=1; mission.blocked=block; mission.block_kind=block_kind;
     return best;
+}
+
+static FdRoute fd_route_except(FdPoint a,FdPoint goal,uint8_t loaded,const VisionObject *target,
+                               float goal_margin,const FdObstacle *except)
+{
+    return fd_route_pickup(a,goal,loaded,target,goal_margin,except,NULL);
 }
 
 static FdRoute fd_route(FdPoint a,FdPoint goal,uint8_t loaded,const VisionObject *target,float goal_margin)
@@ -854,26 +961,45 @@ static FdRoute fd_route(FdPoint a,FdPoint goal,uint8_t loaded,const VisionObject
 }
 
 /* Keep detours stable while the checked two-leg path remains usable. */
-static FdRoute fd_motion_route(FdPoint destination,uint8_t loaded,const VisionObject *target,float goal_margin)
+static FdRoute fd_motion_pickup(FdPoint destination,uint8_t loaded,const VisionObject *target,
+                                 float goal_margin,const FdPickupLeg *partner)
 {
     FdPoint here=fd_car();
     float yaw=field_map.robot.yaw;
+    const VisionObject *mate=partner?partner->item:NULL;
+    const FdPoint primary=partner?(FdPoint){2*destination.x-partner->point.x,2*destination.y-partner->point.y}:destination;
+    float separation,depth;
     FdRoute path;
     mission.block_found=0;
-    if (fd_leg_with_margin(here,destination,loaded,yaw,0,target,goal_margin,NULL)) {
+    if (!fd_pickup_leg_rejection(here,destination,loaded,yaw,0,target,mate,goal_margin,NULL) &&
+        (!partner || fd_pair_geometry(primary,partner->point,here,&separation,&depth))) {
         mission.via_mode=0;
         return (FdRoute){destination,fd_dist(here,destination),FD_DIRECT,0};
     }
     if (mission.via_mode && fd_dist(destination,mission.via_goal)<1 &&
-        fd_dist(here,mission.via)>2 && fd_leg(here,mission.via,loaded,yaw,0,target) &&
-        fd_leg_with_margin(mission.via,destination,loaded,yaw,0,target,goal_margin,NULL))
+        fd_dist(here,mission.via)>2 && fd_leg(here,mission.via,loaded,yaw,0,partner?NULL:target) &&
+        (!partner || fd_pair_geometry(primary,partner->point,mission.via,&separation,&depth)) &&
+        !fd_pickup_leg_rejection(mission.via,destination,loaded,yaw,0,target,mate,goal_margin,NULL))
         return (FdRoute){mission.via,fd_dist(here,mission.via)+fd_dist(mission.via,destination),mission.via_mode,0};
 
-    path=fd_route(here,destination,loaded,target,goal_margin);
+    path=fd_route_pickup(here,destination,loaded,target,goal_margin,NULL,partner);
     mission.via_mode=path.mode;
     mission.via=path.waypoint;
     mission.via_goal=destination;
     return path;
+}
+
+static FdRoute fd_motion_route(FdPoint destination,uint8_t loaded,const VisionObject *target,float goal_margin)
+{
+    return fd_motion_pickup(destination,loaded,target,goal_margin,NULL);
+}
+
+static void fd_note_detour(FdPoint waypoint)
+{
+    if (mission.trip<=1 || fd_dist(fd_car(),waypoint)<=2) return;
+    if (!mission.detour_tried) mission.detour_entry=fd_car();
+    mission.detour_end=waypoint;
+    mission.detour_tried=1;
 }
 
 static void fd_walk(FdPoint p,float speed,float turn)
@@ -924,7 +1050,10 @@ static FdTarget fd_select_live(FdTarget *blocked_match)
         if (mission.recovery==FD_RECOVERY_FIND) {
             if (!mission.first_drop_search && fd_dist(p,mission.selected)>FD_APPROACH_MATCH_CM) continue;
         } else if (mission.trip>1 && !mission.pickup_locked) {
-            FdRoute path=fd_route(fd_car(),p,0,v,0);
+            const FdPickupLeg mate=fd_live_partner(v);
+            FdRoute path=mate.item?fd_route_pickup(fd_car(),fd_midpoint(p,mate.point),0,v,0,NULL,&mate):
+                                   (FdRoute){.mode=FD_NO_PATH};
+            if (!path.mode) path=fd_route(fd_car(),p,0,v,0);
             if (!path.mode) {
                 float distance=fd_dist(p,mission.selected);
                 float limit=mission.stage==FD_APPROACH?FD_APPROACH_MATCH_CM:FD_TARGET_MATCH_CM;
@@ -1000,22 +1129,58 @@ static float fd_insert_distance_limit(void)
     return mission.trip>1?FD_WEIGHTED_INSERT_CM:FD_INSERT_CM;
 }
 
-static FdChoice fd_score_from(VisionKind kind,FdPoint object,uint8_t origin,FdPoint here,
-                              uint8_t at_mouth,float extra_seconds,const VisionObject *item,
-                              const FdObstacle *except)
+static FdPickupLeg fd_live_partner(const VisionObject *primary)
+{
+    FdPickupLeg mate={NULL,{0,0}};
+    float nearest=FD_PATH_HALF_CM;
+    unsigned i;
+    for (i=0;mission.partner.kind && primary && mission.upper_ready && i<vision.upper.count;++i) {
+        const VisionObject *v=&vision.upper.objects[i];
+        const uint32_t track=fd_upper_track(i);
+        float distance;
+        FdPoint p;
+        if (v==primary || v->kind!=mission.partner.kind || v->in_roi || v->in_safety_zone ||
+            v->object_inside || !fd_world(v,&p) ||
+            (track && mission.partner.target.track && track!=mission.partner.target.track)) continue;
+        distance=fd_dist(p,mission.partner.target.point);
+        if (distance>nearest && !(track && track==mission.partner.target.track)) continue;
+        nearest=distance;
+        mate=(FdPickupLeg){v,p};
+        if (track && track==mission.partner.target.track) break;
+    }
+    return mate;
+}
+
+static uint8_t fd_value(VisionKind kind)
+{
+    return kind==VISION_GREEN?5:kind==VISION_BLACK?10:kind==VISION_ORANGE?15:0;
+}
+
+static float fd_expected(FdChoice choice)
+{
+    float value=choice.probability*(choice.value+.60f*fd_value((VisionKind)choice.partner.kind));
+    unsigned i;
+    for (i=0;i<choice.blockers;++i) value*=.75f;
+    return value;
+}
+
+static FdChoice fd_score_pickup(VisionKind kind,FdPoint object,uint8_t origin,FdPoint here,FdPoint entry,
+    uint8_t at_mouth,float extra_seconds,const VisionObject *item,const FdObstacle *except,
+    const FdPickupLeg *partner,uint8_t choose_main)
 {
     FdChoice c=no_choice;
     HuiKuZone zone=hui_ku_zone(kind==VISION_ORANGE);
     FdPoint goal={zone.gx,zone.gy},contact;
+    const FdPoint pickup=partner?fd_midpoint(object,partner->point):object;
     FdRoute out,back;
     float aim,home,remaining=(FD_ROUND_MS-(mission.now-mission.started))*.001f;
     if (kind<VISION_GREEN || kind>VISION_ORANGE) return fd_rejected(FD_REJ_KIND);
-    out=at_mouth?(FdRoute){here,0,FD_DIRECT,0}:fd_route_except(here,object,0,item,0,except);
+    out=at_mouth?(FdRoute){here,0,FD_DIRECT,0}:fd_route_pickup(here,pickup,0,item,0,except,partner);
     if (!out.mode) return fd_rejected(FD_REJ_OUT|out.rejected);
-    contact=at_mouth?here:fd_staging(out.mode==FD_DIRECT?here:out.waypoint,object);
-    back=fd_route_except(contact,goal,1,item,0,except);
+    contact=at_mouth?here:fd_staging(out.mode==FD_DIRECT?here:out.waypoint,pickup);
+    back=fd_route_pickup(contact,goal,1,item,0,except,partner);
     if (!back.mode) return fd_rejected(FD_REJ_HOME|back.rejected);
-    aim=at_mouth?field_map.robot.yaw:atan2f(object.x-here.x,object.y-here.y);
+    aim=at_mouth?field_map.robot.yaw:atan2f(pickup.x-here.x,pickup.y-here.y);
     home=atan2f(goal.x-contact.x,goal.y-contact.y);
     c.seconds=(out.length+back.length+fd_insert_distance_limit())/TASK_DEFAULT_SPEED_CM_S+
               FD_EXIT_CM/FD_RETREAT_SPEED_CM_S+FD_DOCK_ESTIMATE_S+extra_seconds+
@@ -1026,21 +1191,52 @@ static FdChoice fd_score_from(VisionKind kind,FdPoint object,uint8_t origin,FdPo
     c.point=object; c.kind=kind; c.zone=zone.kind; c.route=out.mode; c.origin=origin;
     c.outbound_cm=out.length; c.return_cm=back.length; c.return_route=back.mode;
     c.frame=origin==2?vision.upper.frame_id:0;
-    c.value=kind==VISION_GREEN?5:kind==VISION_BLACK?10:15;
-    /* Whole-map refresh is not an age for old entries. q is 1 for a feasible route. */
+    c.value=fd_value(kind);
+    if (item && origin==2) c.track=fd_upper_track((unsigned)(item-vision.upper.objects));
+    if (partner) {
+        const VisionKind mate_kind=partner->item->kind;
+        const uint32_t mate_track=fd_upper_track((unsigned)(partner->item-vision.upper.objects));
+        float depth;
+        if (!fd_pair_geometry(object,partner->point,out.mode==FD_DIRECT?here:out.waypoint,
+                              &c.partner.separation,&depth)) return fd_rejected(FD_REJ_OUT|FD_REJ_VIA);
+        c.partner.depth=fabsf(depth);
+        c.partner.target=(FdPickupTarget){partner->point,mate_track};
+        c.partner.kind=mate_kind;
+        c.partner.visible=1;
+        if (choose_main && (depth<-.0001f || (fabsf(depth)<=.0001f && fd_value(mate_kind)>c.value))) {
+            c.partner.target=(FdPickupTarget){c.point,c.track};
+            c.partner.kind=c.kind;
+            c.point=partner->point; c.track=mate_track; c.kind=mate_kind;
+            c.value=fd_value(mate_kind);
+        }
+    }
+    c.blockers=at_mouth?0:fd_pickup_blockers(entry,pickup,item,partner?partner->item:NULL);
     c.probability=origin==2?.90f:.35f;
-    c.weight=c.probability*c.value/c.seconds;
+    c.weight=fd_expected(c)/c.seconds;
     return c;
 }
 
-static FdChoice fd_score(VisionKind kind,FdPoint object,uint8_t origin,const VisionObject *item)
+static FdChoice fd_score_from(VisionKind kind,FdPoint object,uint8_t origin,FdPoint here,
+                               uint8_t at_mouth,float extra_seconds,const VisionObject *item,
+                               const FdObstacle *except)
 {
-    return fd_score_from(kind,object,origin,fd_car(),0,0,item,NULL);
+    return fd_score_pickup(kind,object,origin,here,here,at_mouth,extra_seconds,item,except,NULL,0);
+}
+
+static FdChoice fd_score_current(FdTarget live,FdPoint from,FdPoint entry,float extra,const FdObstacle *except)
+{
+    const FdPickupLeg mate=fd_live_partner(live.object);
+    const FdPoint p=live.object?live.world:mission.selected;
+    FdChoice c=no_choice;
+    if (mate.item) c=fd_score_pickup(mission.target_kind,p,2,from,entry,0,extra,live.object,except,&mate,0);
+    if (!c.kind) c=fd_score_pickup(mission.target_kind,p,live.object?2:mission.origin,
+                                    from,entry,0,extra,live.object,except,NULL,0);
+    return c;
 }
 
 static uint8_t fd_better(FdChoice a,FdChoice b)
 {
-    float pa=a.probability*a.value,pb=b.probability*b.value;
+    float pa=fd_expected(a),pb=fd_expected(b);
     if (FD_ROUND_MS-(mission.now-mission.started)<=FD_ENDGAME_S*1000 && pa!=pb)
         return pa>pb;
     if (a.weight!=b.weight) return a.weight>b.weight;
@@ -1057,33 +1253,51 @@ static uint8_t fd_omitted(VisionKind kind,FdPoint p)
     return 0;
 }
 
+static uint8_t fd_deferred_matches(const FdDeferredRoute *entry,VisionKind kind,FdPoint point,uint32_t track)
+{
+    if (entry->kind!=kind) return 0;
+    if (track && entry->target.track && track==entry->target.track) return 1;
+    return (entry->tried_entry || !track || !entry->target.track) &&
+           fd_dist(point,entry->target.point)<=FD_PATH_HALF_CM;
+}
+
 static uint8_t fd_route_deferred(VisionKind kind,FdPoint point,uint32_t track)
 {
     unsigned i;
     for (i=0;i<mission.deferred_route_count;++i) {
         const FdDeferredRoute *entry=&mission.deferred_routes[i];
-        if (entry->kind==kind && (track && entry->target.track?track==entry->target.track:
-            fd_dist(point,entry->target.point)<=FD_PATH_HALF_CM)) return 1;
+        if (fd_deferred_matches(entry,kind,point,track)) return 1;
     }
     return 0;
 }
 
-static void fd_defer_current_route(FdTarget live)
+static void fd_store_deferred(FdDeferredRoute entry)
 {
-    const FdPoint point=live.object?live.world:mission.selected;
-    const uint32_t track=live.track?live.track:mission.target_lock.track;
-    FdDeferredRoute entry={{point,track},fd_car(),mission.blocked,(uint8_t)mission.target_kind,0,0};
-    if (fd_route_deferred(mission.target_kind,point,track)) return;
-    /* A target excluded from the observation match can appear as its own blocker. */
-    if (mission.block_found && (mission.block_kind!=mission.target_kind ||
-        fd_dist(point,mission.blocked)>FD_PATH_HALF_CM))
-        entry.block_kind=(uint8_t)mission.block_kind;
+    unsigned i;
+    for (i=0;i<mission.deferred_route_count;++i) {
+        FdDeferredRoute *old=&mission.deferred_routes[i];
+        if (!fd_deferred_matches(old,(VisionKind)entry.kind,entry.target.point,entry.target.track)) continue;
+        if (entry.tried_entry) *old=entry;
+        return;
+    }
     if (mission.deferred_route_count==FIELD_TRACK_CAPACITY) {
         memmove(mission.deferred_routes,mission.deferred_routes+1,
                 (FIELD_TRACK_CAPACITY-1U)*sizeof(entry));
         --mission.deferred_route_count;
     }
     mission.deferred_routes[mission.deferred_route_count++]=entry;
+}
+
+static void fd_defer_current_route(FdTarget live)
+{
+    const FdPoint point=live.object?live.world:mission.selected;
+    const uint32_t track=live.track?live.track:mission.target_lock.track;
+    FdDeferredRoute entry={{point,track},fd_car(),mission.blocked,(uint8_t)mission.target_kind,0,0,0};
+    /* A target excluded from the observation match can appear as its own blocker. */
+    if (mission.block_found && (mission.block_kind!=mission.target_kind ||
+        fd_dist(point,mission.blocked)>FD_PATH_HALF_CM))
+        entry.block_kind=(uint8_t)mission.block_kind;
+    fd_store_deferred(entry);
 }
 
 static uint8_t fd_deferred_blocker_clear(const FdDeferredRoute *entry)
@@ -1106,21 +1320,53 @@ static uint8_t fd_deferred_blocker_clear(const FdDeferredRoute *entry)
     return shifted || fd_seen_clear(entry->blocker,(VisionKind)entry->block_kind);
 }
 
+static uint8_t fd_tried_entry_clear(const FdDeferredRoute *entry,FdPoint here)
+{
+    const FdPoint goal=entry->target.point;
+    const float span=fd_dist(entry->car,goal);
+    const float side=span>.01f?
+        fabsf((goal.x-entry->car.x)*(here.y-entry->car.y)-(goal.y-entry->car.y)*(here.x-entry->car.x))/span:0;
+    unsigned i;
+    for (i=0;i<vision.upper.count;++i) {
+        const VisionObject *v=&vision.upper.objects[i];
+        FdPoint point;
+        if (v->kind!=entry->kind || v->in_roi || v->in_safety_zone || v->object_inside ||
+            !fd_world(v,&point) || !fd_deferred_matches(entry,v->kind,point,fd_upper_track(i))) continue;
+        if (side>FD_PATH_HALF_CM && fd_leg_with_margin(here,point,0,field_map.robot.yaw,0,v,0,NULL))
+            return 1;
+        return fd_deferred_blocker_clear(entry) &&
+               fd_leg_with_margin(entry->car,point,0,field_map.robot.yaw,0,v,0,NULL);
+    }
+    return 0;
+}
+
 static void fd_update_deferred_routes(void)
 {
     FdPoint here=fd_car();
+    const FdPoint previous_block=mission.blocked;
+    const VisionKind previous_kind=mission.block_kind;
+    const uint8_t previous_found=mission.block_found;
     unsigned i=0;
     while (i<mission.deferred_route_count) {
         FdDeferredRoute *entry=&mission.deferred_routes[i];
         if (!mission.upper_ready) entry->clear_frames=0;
-        if (mission.new_upper && entry->block_kind) {
+        if (!entry->tried_entry && mission.new_upper && entry->block_kind) {
             if (fd_deferred_blocker_clear(entry)) ++entry->clear_frames;
             else entry->clear_frames=0;
         }
-        if (fd_dist(here,entry->car)>=FD_PATH_HALF_CM || entry->clear_frames>=2)
+        if (entry->tried_entry) {
+            if (mission.new_upper && fd_tried_entry_clear(entry,here)) ++entry->clear_frames;
+            else if (mission.new_upper) entry->clear_frames=0;
+        }
+        if ((!entry->tried_entry && fd_dist(here,entry->car)>=FD_PATH_HALF_CM) || entry->clear_frames>=2) {
+            if (entry->tried_entry)
+                fd_log_pickup(FD_PICKUP_OPEN,(FdChoice){.kind=entry->kind,.point=entry->target.point},0);
             *entry=mission.deferred_routes[--mission.deferred_route_count];
-        else ++i;
+        } else ++i;
     }
+    mission.blocked=previous_block;
+    mission.block_kind=previous_kind;
+    mission.block_found=previous_found;
 }
 
 static void fd_consider(FdChoice *best,FdChoice c)
@@ -1151,6 +1397,34 @@ static uint8_t fd_option_excluded(VisionKind kind,FdPoint p,const FdObstacle *bl
                      (kind==block->kind && fd_dist(p,block->p)<=FD_PATH_HALF_CM));
 }
 
+static FdChoice fd_best_partner_from(const VisionObject *primary,FdPoint p,FdPoint from,float extra,
+                                      const FdObstacle *block,uint8_t other_only,uint8_t choose_main)
+{
+    FdChoice best=no_choice;
+    unsigned j;
+    const unsigned main_index=(unsigned)(primary-vision.upper.objects);
+    const uint32_t main_track=fd_upper_track(main_index);
+    if (mission.trip<=1 || primary->kind>VISION_BLACK) return best;
+    for (j=choose_main && !other_only?main_index+1U:0;j<vision.upper.count;++j) {
+        const VisionObject *v=&vision.upper.objects[j];
+        const uint32_t track=fd_upper_track(j);
+        FdPickupLeg mate={v,{0,0}};
+        FdChoice c;
+        if (v==primary || (main_track && main_track==track) ||
+            v->kind<VISION_GREEN || v->kind>VISION_BLACK || v->in_roi ||
+            v->in_safety_zone || v->object_inside || !v->angle_present ||
+            !fd_world(v,&mate.point) || fd_dist(p,mate.point)>FD_PAIR_DISTANCE_CM+.0001f ||
+            !fd_field_object(mate.point) || fd_pickup_failed(mate.point,track) ||
+            fd_route_deferred(v->kind,mate.point,track) ||
+            fd_option_excluded(v->kind,mate.point,block) || fd_skip_mouth_target(v->kind,mate.point) ||
+            (fd_omitted(v->kind,mate.point) && !mission.new_upper)) continue;
+        c=fd_score_pickup(primary->kind,p,2,from,from,0,extra,primary,NULL,&mate,choose_main);
+        if (other_only && c.kind==mission.target_kind) continue;
+        fd_consider(&best,c);
+    }
+    return best;
+}
+
 static FdChoice fd_best_from(uint8_t other_only,FdPoint from,float extra,const FdObstacle *block)
 {
     FdChoice best=no_choice;
@@ -1169,6 +1443,7 @@ static FdChoice fd_best_from(uint8_t other_only,FdPoint from,float extra,const F
                 (fd_omitted(v->kind,p) && !mission.new_upper)) continue;
             c=fd_score_from(v->kind,p,2,from,0,extra,v,NULL);
             fd_consider(&best,c);
+            fd_consider(&best,fd_best_partner_from(v,p,from,extra,block,other_only,1));
         }
     }
     if (!other_only) {
@@ -1203,6 +1478,7 @@ static void fd_decision(uint8_t reason,FdChoice current,FdChoice candidate)
         uint8_t stage,reason,old_kind,new_kind,old_zone,new_zone,old_origin,new_origin;
         uint8_t old_route,new_route,old_value,new_value,old_return_route,new_return_route;
         uint16_t trip;
+        uint8_t old_mate,new_mate,old_n,new_n;
     } row={
         candidate.frame,current.frame,current.point.x,current.point.y,candidate.point.x,candidate.point.y,
         current.seconds,candidate.seconds,current.probability,candidate.probability,
@@ -1210,9 +1486,24 @@ static void fd_decision(uint8_t reason,FdChoice current,FdChoice candidate)
         current.return_cm,candidate.return_cm,fd_public_stage(mission.stage),reason,
         current.kind,candidate.kind,current.zone,candidate.zone,current.origin,candidate.origin,
         current.route,candidate.route,current.value,candidate.value,current.return_route,candidate.return_route,
-        mission.trip
+        mission.trip,current.partner.kind,candidate.partner.kind,current.blockers,candidate.blockers
     };
     hui_log_record(FIRST_LOG_DECISION,mission.now,&row,sizeof(row));
+}
+
+static void fd_log_pickup(uint8_t event,FdChoice choice,uint8_t count)
+{
+    struct {
+        float x,y,mate_x,mate_y,separation,depth,expected,seconds,weight;
+        uint32_t track,mate_track;
+        uint16_t trip;
+        uint8_t stage,event,kind,mate,blockers,count,visible,route;
+        uint16_t reserved;
+    } row={choice.point.x,choice.point.y,choice.partner.target.point.x,choice.partner.target.point.y,
+        choice.partner.separation,choice.partner.depth,choice.seconds*choice.weight,choice.seconds,choice.weight,
+        choice.track,choice.partner.target.track,mission.trip,fd_public_stage(mission.stage),event,choice.kind,choice.partner.kind,
+        choice.blockers,count,choice.partner.visible,choice.route,0};
+    hui_log_record(FIRST_LOG_PICKUP,mission.now,&row,sizeof(row));
 }
 
 static void fd_set_choice(FdChoice c)
@@ -1220,7 +1511,8 @@ static void fd_set_choice(FdChoice c)
     mission.target_kind=(VisionKind)c.kind;
     fd_choose_zone(mission.target_kind);
     mission.selected=c.point;
-    mission.approach=fd_staging(fd_car(),c.point);
+    mission.partner=c.partner;
+    mission.approach=fd_staging(fd_car(),c.partner.kind?fd_midpoint(c.point,c.partner.target.point):c.point);
     mission.origin=c.origin;
     mission.route=c.route;
     mission.block_found=0;
@@ -1228,7 +1520,9 @@ static void fd_set_choice(FdChoice c)
     mission.old_empty=mission.pickup_locked=mission.seen_alternative=0;
     mission.blocked_route_frames=0;
     mission.chase_progress=0;
-    mission.target_lock=(FdPickupTarget){c.point,0};
+    mission.target_lock=(FdPickupTarget){c.point,c.track};
+    mission.detour_tried=0;
+    fd_log_pickup(FD_PICKUP_PLAN,c,0);
 }
 
 static void fd_apply_choice(FdChoice c,uint8_t reason)
@@ -1272,6 +1566,74 @@ static uint8_t fd_route_blockage_confirmed(void)
     return 0;
 }
 
+static uint8_t fd_detour_arrived(FdTarget live)
+{
+    FdPickupLeg mate=fd_live_partner(live.object);
+    FdPoint here=fd_car(),goal=live.object?live.world:mission.selected;
+    float separation,depth;
+    FdDeferredRoute entry;
+    if (!mission.detour_tried || !mission.upper_ready || fd_dist(here,mission.detour_end)>2 ||
+        fd_dist(here,mission.detour_entry)<=2) return 0;
+    if (mate.item && fd_pair_geometry(goal,mate.point,here,&separation,&depth)) goal=fd_midpoint(goal,mate.point);
+    else mate.item=NULL;
+    if (!fd_block_pickup(here,goal,0,live.object,mate.item,NULL)) {
+        mission.detour_tried=mission.blocked_route_frames=0;
+        mission.encounter.action=FD_NO_OPTION;
+        mission.via_mode=0;
+        return 0;
+    }
+    if (!fd_route_blockage_confirmed()) return 1;
+    entry=(FdDeferredRoute){{live.object?live.world:mission.selected,
+        live.track?live.track:mission.target_lock.track},here,mission.blocked,
+        (uint8_t)mission.target_kind,(uint8_t)mission.block_kind,0,1};
+    fd_store_deferred(entry);
+    fd_log_pickup(FD_PICKUP_BLOCKED,(FdChoice){.kind=mission.target_kind,.point=entry.target.point,
+        .partner=mission.partner,.blockers=fd_pickup_blockers(here,goal,live.object,mate.item)},0);
+    mission.detour_tried=mission.pickup_locked=0;
+    mission.encounter.action=FD_NO_OPTION;
+    fd_state(FD_SELECT,FD_ENTRY_FAILED);
+    return 1;
+}
+
+static void fd_refresh_partner(FdTarget live)
+{
+    const FdPartner old=mission.partner;
+    const FdPoint entry=mission.detour_tried?mission.detour_end:fd_car();
+    FdPickupLeg mate;
+    float depth;
+    unsigned i;
+    uint8_t changed=live.object && fd_dist(live.world,mission.target_lock.point)>FD_PATH_HALF_CM;
+    if (!changed && live.track && mission.target_lock.track && live.track!=mission.target_lock.track)
+        for (i=0;i<vision.upper.count;++i)
+            if (fd_upper_track(i)==mission.target_lock.track) { changed=1; break; }
+    if (!mission.pickup_locked && mission.new_upper && live.object && (!old.kind || changed)) {
+        mission.partner=fd_best_partner_from(live.object,live.world,fd_car(),0,NULL,0,0).partner;
+        if (changed) mission.detour_tried=0;
+    }
+    mate=fd_live_partner(live.object);
+    mission.partner.visible=0;
+    if (mate.item) {
+        const uint32_t track=fd_upper_track((unsigned)(mate.item-vision.upper.objects));
+        if (track) mission.partner.target.track=track;
+        mission.partner.target.point=mate.point;
+        if (fd_pair_geometry(live.world,mate.point,entry,&mission.partner.separation,&depth)) {
+            mission.partner.visible=1;
+            mission.partner.depth=fabsf(depth);
+        }
+    }
+    if (old.kind!=mission.partner.kind || old.visible!=mission.partner.visible ||
+        old.target.track!=mission.partner.target.track ||
+        fd_dist(old.target.point,mission.partner.target.point)>FD_PATH_HALF_CM)
+    {
+        FdChoice score=fd_score_current(live,fd_car(),entry,0,NULL);
+        score.kind=mission.target_kind;
+        score.track=live.track?live.track:mission.target_lock.track;
+        score.point=live.object?live.world:mission.selected;
+        score.partner=mission.partner;
+        fd_log_pickup(FD_PICKUP_PARTNER,score,0);
+    }
+}
+
 static uint8_t fd_replace_choice(FdTarget live)
 {
     FdChoice alternative,current;
@@ -1282,7 +1644,7 @@ static uint8_t fd_replace_choice(FdTarget live)
     if (!alternative.kind) mission.seen_alternative=0;
     if (!alternative.kind && mission.stage!=FD_APPROACH) return 0;
     alternative_ready=alternative.kind && fd_alternative_ready(alternative);
-    current=fd_score(mission.target_kind,live.object?live.world:mission.selected,live.object?2:1,live.object);
+    current=fd_score_current(live,fd_car(),mission.detour_tried?mission.detour_entry:fd_car(),0,NULL);
     if (current.rejected&(FD_REJ_OUT|FD_REJ_HOME)) {
         if (!fd_route_blockage_confirmed()) return 1;
         if (mission.stage==FD_APPROACH) {
@@ -1365,6 +1727,9 @@ static void fd_reacquire_sweep(FdPoint here)
 static void fd_chase(FdTarget green)
 {
     FdPoint here=fd_car();
+    FdPoint aim=green.object?green.world:mission.selected;
+    FdPickupLeg mate=fd_live_partner(green.object);
+    float bearing=green.object?green.object->angle:0,range=green.range;
     uint8_t was_forward=mission.chase_forward;
     if (was_forward)
         mission.chase_progress+=fd_dist(mission.chase_from,mission.selected)-fd_dist(here,mission.selected);
@@ -1383,12 +1748,32 @@ static void fd_chase(FdTarget green)
         else if (!mission.target_lock.track) mission.target_lock.track=green.track;
     }
     if (green.object || (mission.upper_ready && mission.via_mode)) {
+        FdRoute path={here,0,FD_DIRECT,0};
         mission.block_found=0;
         /* Direct KEY1 pursuit has no map clearance check. Only a located
          * obstacle in the target corridor hands control to the planner. */
-        if (fd_block_in_segment(here,mission.selected,0,green.object) ||
-            fd_bay_in_segment(here,mission.selected)) {
-            FdRoute path=fd_motion_route(mission.selected,0,green.object,FD_BRAKE);
+        if (mate.item) {
+            aim=fd_midpoint(green.world,mate.point);
+            path=fd_motion_pickup(aim,0,green.object,FD_BRAKE,&mate);
+            if (!path.mode) {
+                mate.item=NULL;
+                aim=green.world;
+            } else if (path.mode==FD_DIRECT) {
+                const FdPoint pose={mission.exposure.x,mission.exposure.y};
+                const FdPoint local=fd_body(aim,pose,mission.exposure.yaw);
+                float cx,cy;
+                field_map_camera_to_body(0,0,&cx,&cy);
+                bearing=atan2f(local.x-cx,local.y-cy)/FD_RAD;
+                range=hypotf(local.x-cx,local.y-cy);
+            }
+        }
+        if (!mate.item) {
+            path=(FdRoute){here,0,FD_DIRECT,0};
+            if (fd_block_in_segment(here,mission.selected,0,green.object) ||
+                fd_bay_in_segment(here,mission.selected))
+                path=fd_motion_route(mission.selected,0,green.object,FD_BRAKE);
+        }
+        if (path.mode!=FD_DIRECT) {
             if (path.mode==FD_NO_PATH) {
                 if (mission.trip>1 && task_info.outside_frames) {
                     if (fd_route_blockage_confirmed()) fd_state(FD_ABANDON,FD_BLUE_PATH);
@@ -1399,12 +1784,13 @@ static void fd_chase(FdTarget green)
             mission.route=path.mode;
             mission.waiting=0;
             fd_state(FD_CHASE,FD_PICK_ROUTE);
-            fd_plan(FD_NEXT_POINT,path.waypoint,mission.selected);
+            fd_plan(FD_NEXT_POINT,path.waypoint,aim);
+            fd_note_detour(path.waypoint);
             fd_walk(path.waypoint,TASK_DEFAULT_SPEED_CM_S,0);
             return;
         }
         mission.route=FD_DIRECT;
-        mission.via_mode=0;
+        mission.via_mode=mission.detour_tried=0;
         mission.blocked_route_frames=0;
     }
     if (!green.object) {
@@ -1423,14 +1809,14 @@ static void fd_chase(FdTarget green)
     mission.waiting=0;
     fd_state(FD_CHASE,FD_VISIBLE_OBJECT);
     mission.motion_written=1;
-    task_follow_green(green.object->angle,vision.upper.frame_id,green.range);
+    task_follow_green(bearing,vision.upper.frame_id,range);
     if (body_motion.target_forward>0) {
         if (fd_enter_pickup()) return;
-        if (green.range<=FD_PICKUP_LOCK_CM) mission.pickup_locked=1;
+        if (range<=FD_PICKUP_LOCK_CM) mission.pickup_locked=1;
         mission.chase_forward=1;
         mission.chase_from=here;
     }
-    fd_plan(FD_NEXT_OBJECT,mission.selected,mission.selected);
+    fd_plan(FD_NEXT_OBJECT,aim,aim);
 }
 
 static uint8_t fd_mouth_block_right(FdPoint here,float *right)
@@ -1707,6 +2093,7 @@ static void fd_approach(FdTarget green)
     mission.route=path.mode; mission.waiting=0;
     fd_state(FD_APPROACH,FD_PICK_ROUTE);
     fd_plan(FD_NEXT_POINT,path.waypoint,mission.selected);
+    if (path.mode==FD_LEFT || path.mode==FD_RIGHT) fd_note_detour(path.waypoint);
     fd_walk(path.waypoint,TASK_DEFAULT_SPEED_CM_S,
             fabsf(err)>5*FD_RAD?FD_APPROACH_YAW_KP*err/FD_RAD:0);
 }
@@ -1721,6 +2108,8 @@ static void fd_start_next_trip(void)
     mission.target_kind=VISION_NONE;
     mission.zone_kind=VISION_NONE;
     mission.target_lock=(FdPickupTarget){{0,0},0};
+    mission.partner=(FdPartner){{{0,0},0},0,0,0,0};
+    mission.detour_tried=mission.grip_count=0;
     mission.chase_progress=0;
     mission.route=mission.origin=mission.release_state=0;
     mission.old_empty=mission.omitted_count=0;
@@ -1983,9 +2372,26 @@ static void fd_recover(void)
     }
 }
 
+static void fd_use_received_member(uint16_t kinds)
+{
+    const VisionKind mate=(VisionKind)mission.partner.kind;
+    const FdPickupTarget original={mission.selected,mission.target_lock.track};
+    if (!mate || !(kinds&(1U<<mate)) ||
+        ((kinds&(1U<<mission.target_kind)) && mate!=VISION_BLACK)) return;
+    if (mate==mission.target_kind) return;
+    mission.selected=mission.partner.target.point;
+    mission.target_lock=mission.partner.target;
+    mission.partner.target=original;
+    mission.partner.kind=(uint8_t)mission.target_kind;
+    mission.target_kind=mate;
+    fd_choose_zone(mate);
+}
+
 static void fd_close_claw(void)
 {
+    const FdMouth mouth=mission.lower_ready?fd_mouth(&vision.lower):(FdMouth){VISION_NONE,0,0};
     fd_stop();
+    if (fd_cargo_matches(mouth.count,mouth.kinds)) fd_use_received_member(mouth.kinds);
     task_set_claw(mission.target_kind==VISION_BLACK?SERVO_BLACK_GRIP_DEG:FD_LOADED_CLAW_DEG);
     mission.grip_started=HAL_GetTick();
     fd_state(FD_LOAD,FD_GRIP_CLOSING);
@@ -1994,11 +2400,19 @@ static void fd_close_claw(void)
     mission.recovery=FD_RECOVERY_IDLE;
 }
 
-static void fd_confirm_grip(uint8_t reason,uint16_t held_kinds)
+static void fd_confirm_grip(uint8_t reason,FdMouth mouth)
 {
-    mission.held_kinds=held_kinds;
+    fd_use_received_member(mouth.kinds);
+    mission.held_kinds=mouth.kinds;
+    mission.grip_count=mouth.count;
+    task_set_claw(mission.target_kind==VISION_BLACK?SERVO_BLACK_GRIP_DEG:FD_LOADED_CLAW_DEG);
     field_map_forget_material(mission.target_kind,mission.target_lock.track,
                               mission.selected.x,mission.selected.y,mission.now);
+    if (mission.partner.kind && mouth.count>=2 && (mouth.kinds&(1U<<mission.partner.kind)))
+        field_map_forget_material((VisionKind)mission.partner.kind,mission.partner.target.track,
+                                  mission.partner.target.point.x,mission.partner.target.point.y,mission.now);
+    fd_log_pickup(FD_PICKUP_LOADED,(FdChoice){.point=mission.selected,.partner=mission.partner,
+        .kind=mission.target_kind,.track=mission.target_lock.track},mission.grip_count);
     mission.grip_pending=0;
     mission.loaded=1;
     task_info.held_kind=mission.target_kind;
@@ -2083,9 +2497,16 @@ static void fd_review_black_grip(void)
             fd_start_mouth_reverse(mouth.kind==VISION_BLUE?FD_BLUE_MOUTH:FD_MOUTH_WRONG_COLOR,mouth);
             return;
         }
+        if (mission.partner.kind==VISION_GREEN && mouth.kinds==(1U<<VISION_GREEN)) {
+            if (mouth.count==1) fd_confirm_grip(FD_LOAD_CONFIRMED,mouth);
+            else fd_start_mouth_reverse(FD_MOUTH_MULTIPLE,mouth);
+            return;
+        }
         if (upper_new && fd_black_pickup_site_clear()) {
             mission.blocked_blue=mission.lower_clear=0;
-            fd_confirm_grip(FD_LOAD_CONFIRMED,(1U<<VISION_BLACK)|(mouth.kinds&(1U<<VISION_GREEN)));
+            const uint16_t kinds=(1U<<VISION_BLACK)|(mouth.kinds&(1U<<VISION_GREEN));
+            const uint8_t count=mouth.count?mouth.count:1;
+            fd_confirm_grip(FD_LOAD_CONFIRMED,(FdMouth){VISION_BLACK,kinds,count});
             return;
         }
     }
@@ -2126,6 +2547,9 @@ static void fd_finish_grip(void)
         fd_review_black_grip();
         return;
     }
+    if (mission.partner.kind && mission.lower_count &&
+        fd_lower_sample_eligible(&mission.lower_samples[mission.lower_count-1U],mission.now) &&
+        fd_start_wrong_mouth_recovery()) return;
     if (task_info.inside_frames && !fd_orange_recheck_has_other_color()) {
         fd_confirm_grip(FD_LOAD_CONFIRMED,fd_confirmed_cargo());
     } else if (mission.lower_count &&
@@ -2427,6 +2851,7 @@ static uint8_t fd_execute_bypass(void)
     mission.waiting=0;
     fd_state(FD_CHASE,FD_BLOCK_BYPASS);
     fd_plan(FD_NEXT_POINT,via,mission.selected);
+    fd_note_detour(via);
     fd_walk(via,TASK_DEFAULT_SPEED_CM_S,0);
     return 1;
 }
@@ -2543,25 +2968,32 @@ static FdChoice fd_bypass_score(FdObstacle block,FdPoint from,float extra,FdPoin
                                 const VisionObject *target)
 {
     FdChoice best=no_choice;
+    const FdPickupLeg mate=fd_live_partner(target);
+    const FdPoint entry=mission.detour_tried?mission.detour_entry:fd_car();
     const float yaw=atan2f(mission.selected.x-from.x,mission.selected.y-from.y);
     int side;
     for (side=-1;side<=1;side+=2) {
         FdPoint p=fd_at(block.p,yaw,side*FD_DETOUR_OFFSET_CM,0);
         FdChoice c;
         uint16_t rejection;
+        float separation,depth;
+        const uint8_t paired=mate.item && fd_pair_geometry(mission.selected,mate.point,p,&separation,&depth);
+        const FdPoint aim=paired?fd_midpoint(mission.selected,mate.point):mission.selected;
         if (fd_block_progress(from,p,block.p)!=FLT_MAX ||
-            fd_block_progress(p,mission.selected,block.p)!=FLT_MAX)
+            fd_block_progress(p,aim,block.p)!=FLT_MAX)
             rejection=block.kind==VISION_BLUE?FD_REJ_BLUE:FD_REJ_OBJECT;
         else {
             rejection=fd_leg_rejection(from,p,0,field_map.robot.yaw,0,NULL,0,NULL);
-            if (!rejection) rejection=fd_leg_rejection(p,mission.selected,0,field_map.robot.yaw,0,target,0,NULL);
+            if (!rejection)
+                rejection=fd_pickup_leg_rejection(p,aim,0,field_map.robot.yaw,0,
+                    target,paired?mate.item:NULL,0,NULL);
         }
         if (rejection) {
             if (!best.kind) best.rejected|=FD_REJ_VIA|rejection;
             continue;
         }
-        c=fd_score_from(mission.target_kind,mission.selected,mission.origin,p,0,
-                        extra+fd_dist(from,p)/TASK_DEFAULT_SPEED_CM_S,target,NULL);
+        c=fd_score_pickup(mission.target_kind,mission.selected,mission.origin,p,entry,0,
+            extra+fd_dist(from,p)/TASK_DEFAULT_SPEED_CM_S,target,NULL,paired?&mate:NULL,0);
         if (c.kind && fd_better(c,best)) { best=c; *waypoint=p; }
         else if (!best.kind) best.rejected|=c.rejected;
     }
@@ -2627,9 +3059,10 @@ static void fd_choose_block(FdObstacle block,FdMouth mouth,uint8_t known,const V
         to_contact=fd_dist(here,contact)<.01f?(FdRoute){here,0,FD_DIRECT,0}:
             fd_route_except(here,contact,0,NULL,0,&block);
         options[FD_SWEEP]=!to_contact.mode?fd_rejected(FD_REJ_CONTACT|to_contact.rejected):
-            fd_score_from(mission.target_kind,mission.selected,mission.origin,contact,0,
+            fd_score_current((FdTarget){mission.selected,target,0,mission.target_lock.track},contact,
+                mission.detour_tried?mission.detour_entry:here,
                 (2*FD_SWING_ESTIMATE_LEG_MS+FD_APPROACH_WAIT_MS)*.001f+grip_time+
-                to_contact.length/TASK_DEFAULT_SPEED_CM_S,target,&block);
+                to_contact.length/TASK_DEFAULT_SPEED_CM_S,&block);
     }
     for (i=0;i<FD_OTHER;++i) {
         if (mission.encounter.tried&(1U<<i)) options[i]=fd_rejected(options[i].rejected|FD_REJ_TRIED);
@@ -2673,6 +3106,7 @@ static void fd_choose_block(FdObstacle block,FdMouth mouth,uint8_t known,const V
         mission.encounter.via=observation;
     }
     fd_log_options(block,at_mouth,pick,options,fallback);
+    if (options[pick].kind) fd_log_pickup(FD_PICKUP_OPTION,options[pick],0);
     mission.waiting=0;
     mission.encounter.action=(uint8_t)pick;
     if (pick==FD_SEND) {
@@ -2702,6 +3136,9 @@ static uint8_t fd_handle_block(FdTarget live,uint8_t pickup_advance)
     FdObstacle block;
     const FdPoint here=fd_car();
     FdMouth mouth;
+    FdPickupLeg mate;
+    FdPoint aim;
+    float separation,depth;
     if (mission.trip==1 || mission.loaded || mission.grip_pending ||
         servo_angle!=FD_EMPTY_CLAW_DEG ||
         (mission.stage>FD_ABANDON && mission.stage!=FD_SEARCH) || !mission.lower_ready) return 0;
@@ -2710,9 +3147,10 @@ static uint8_t fd_handle_block(FdTarget live,uint8_t pickup_advance)
         uint8_t known;
         if (mission.stage>=FD_APPROACH && mission.stage<=FD_ABANDON &&
             fd_cargo_matches(mouth.count,mouth.kinds)) {
-            const uint8_t grasp=mission.stage==FD_CHASE && !pickup_advance && !mission.blocked_blue &&
-                (mission.pickup_locked || mission.encounter.action==FD_BYPASS ||
-                 mission.encounter.action==FD_SWEEP);
+            const uint8_t grasp=!pickup_advance && !mission.blocked_blue &&
+                ((mission.partner.kind && (mission.stage==FD_APPROACH || mission.stage==FD_CHASE)) ||
+                 (mission.stage==FD_CHASE && (mission.pickup_locked || mission.encounter.action==FD_BYPASS ||
+                  mission.encounter.action==FD_SWEEP)));
             mission.encounter.action=FD_NO_OPTION;
             if (grasp) {
                 mission.pickup_locked=1;
@@ -2755,6 +3193,8 @@ static uint8_t fd_handle_block(FdTarget live,uint8_t pickup_advance)
         fd_choose_block(block,mouth,known,live.object);
         return 1;
     }
+    if (!task_info.inside_frames && (mission.stage==FD_CHASE || mission.stage==FD_APPROACH) &&
+        fd_detour_arrived(live)) return 1;
     if (mission.encounter.action==FD_BYPASS) {
         if (fd_execute_bypass()) return 1;
         if (mission.encounter.action==FD_BYPASS) {
@@ -2774,8 +3214,11 @@ static uint8_t fd_handle_block(FdTarget live,uint8_t pickup_advance)
         return 1;
     }
     if (!mission.origin || mission.blocked_blue || !mission.new_upper || !live.object ||
-        (mission.stage!=FD_CHASE && mission.stage!=FD_APPROACH) ||
-        !fd_block_in_segment(here,live.world,0,live.object)) return 0;
+        (mission.stage!=FD_CHASE && mission.stage!=FD_APPROACH)) return 0;
+    mate=fd_live_partner(live.object);
+    if (mate.item && !fd_pair_geometry(live.world,mate.point,here,&separation,&depth)) mate.item=NULL;
+    aim=mate.item?fd_midpoint(live.world,mate.point):live.world;
+    if (!fd_block_pickup(here,aim,0,live.object,mate.item,NULL)) return 0;
     block=(FdObstacle){mission.blocked,mission.block_kind,0,0};
     if (!fd_block_visible(&block,live.object) && block.kind!=VISION_BLUE) return 0;
     mission.selected=live.world;
@@ -2914,6 +3357,8 @@ static void fd_run(void)
     if (mission.lower_ready && (mission.stage==FD_CHASE || mission.stage==FD_APPROACH ||
         (mission.stage==FD_LOAD && !mission.grip_pending)))
         live=fd_select_live(&blocked_match);
+    if (mission.trip>1 && (mission.stage==FD_CHASE || mission.stage==FD_APPROACH) && mission.new_upper)
+        fd_refresh_partner(live.object?live:blocked_match);
     const uint8_t pickup_advance=mission.stage==FD_CHASE &&
         (mission.recovery==FD_RECOVERY_ADVANCE || mission.recovery==FD_RECOVERY_SETTLE ||
          mission.recovery==FD_RECOVERY_RECHECK);

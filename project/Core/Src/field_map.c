@@ -11,11 +11,12 @@
 FieldMap field_map;
 FieldMaterialMap field_material_map;
 /* Suppress pre-pickup exposures that arrive after the removal. */
-static struct {
+typedef struct {
     float x, y;
     uint32_t track_id, tick;
     uint8_t valid, kind;
-} last_pickup;
+} FieldPickup;
+static FieldPickup last_pickups[2];
 #define FIELD_PICKUP_FALLBACK_CM 3.0f
 static FieldPose history[HISTORY_SIZE];
 static unsigned next_pose, pose_count;
@@ -346,7 +347,7 @@ void field_map_reset(uint32_t now)
     uint32_t epoch=field_map.epoch+1U;
     memset(&field_map, 0, sizeof(field_map));
     memset(&field_material_map, 0, sizeof(field_material_map));
-    last_pickup.valid = 0;
+    memset(last_pickups,0,sizeof(last_pickups));
     field_map.epoch=epoch?epoch:1U;
     next_pose = pose_count = 0;
     processed = awaiting_pose = 0;
@@ -431,13 +432,12 @@ void field_map_forget_material(VisionKind kind, uint32_t track_id, float x, floa
         distance=hypotf(p->x-x,p->y-y);
         if (distance<=best) { best=distance; fallback=i; }
     }
-    last_pickup.x=x; last_pickup.y=y;
-    last_pickup.track_id=track_id; last_pickup.tick=picked_tick;
-    last_pickup.valid=1; last_pickup.kind=(uint8_t)kind;
+    last_pickups[1]=last_pickups[0];
+    last_pickups[0]=(FieldPickup){x,y,track_id,picked_tick,1,(uint8_t)kind};
     if (!known && fallback<map->count) {
         const FieldMaterial *p=&map->points[fallback];
-        last_pickup.x=p->x; last_pickup.y=p->y;
-        if (p->track_id) last_pickup.track_id=p->track_id;
+        last_pickups[0].x=p->x; last_pickups[0].y=p->y;
+        if (p->track_id) last_pickups[0].track_id=p->track_id;
     }
     for (i=0; i<map->count; ++i) {
         const FieldMaterial *p=&map->points[i];
@@ -458,6 +458,8 @@ static void refresh_materials(const VisionObservation *o, const FieldPose *pose)
     const float cy=pose->y-FIELD_VISION_X_CM*s+FIELD_VISION_Y_CM*c;
     const float yaw=pose->yaw+FIELD_VISION_YAW_DEG*DEG_RAD;
     const float cc=cosf(yaw), ss=sinf(yaw);
+    unsigned removed[]={VISION_MAX_OBJECTS,VISION_MAX_OBJECTS};
+    unsigned k;
     FieldMaterialMap *map=&field_material_map;
     unsigned i, retained=0;
     for (i=0; i<map->count; ++i) {
@@ -470,6 +472,25 @@ static void refresh_materials(const VisionObservation *o, const FieldPose *pose)
     map->frame=o->frame_id;
     map->captured_ms=pose->tick;
     map->observed=1;
+    for (k=0;k<sizeof(last_pickups)/sizeof(last_pickups[0]);++k) {
+        const FieldPickup *pickup=&last_pickups[k];
+        float nearest=FIELD_PICKUP_FALLBACK_CM;
+        if (!pickup->valid || (int32_t)(pose->tick-pickup->tick)>0) continue;
+        for (i=0;i<o->count;++i) {
+            const VisionObject *v=&o->objects[i];
+            const uint32_t track=field_map.points[i].present?field_map.points[i].track_id:0;
+            const float right=v->x_mm*.1f,forward=v->y_mm*.1f;
+            float distance;
+            if ((k && i==removed[0]) || v->kind!=pickup->kind || v->in_safety_zone ||
+                !v->position_present || !in_material_sector(right,forward)) continue;
+            if (track && pickup->track_id) {
+                if (track==pickup->track_id) { removed[k]=i; break; }
+                continue;
+            }
+            distance=hypotf(cx+right*cc+forward*ss-pickup->x,cy-right*ss+forward*cc-pickup->y);
+            if (distance<=nearest) { nearest=distance; removed[k]=i; }
+        }
+    }
     for (i=0; i<o->count; ++i) {
         const VisionObject *v=&o->objects[i];
         FieldMaterial point;
@@ -481,12 +502,7 @@ static void refresh_materials(const VisionObservation *o, const FieldPose *pose)
         point.kind=(uint8_t)v->kind;
         point.in_safety_zone=v->in_safety_zone;
         point.track_id=field_map.points[i].present?field_map.points[i].track_id:0;
-        if (point.kind==last_pickup.kind && !point.in_safety_zone && last_pickup.valid &&
-            (int32_t)(pose->tick-last_pickup.tick)<=0 &&
-            (point.track_id && last_pickup.track_id?
-                point.track_id==last_pickup.track_id:
-                hypotf(point.x-last_pickup.x,point.y-last_pickup.y)<=FIELD_PICKUP_FALLBACK_CM))
-            continue;
+        if (i==removed[0] || i==removed[1]) continue;
         if (map->count==FIELD_TRACK_CAPACITY) {
             if (map->dropped!=UINT32_MAX) ++map->dropped;
             continue;

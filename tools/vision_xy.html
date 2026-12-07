@@ -162,7 +162,8 @@ const VisionXY = (() => {
      137:'近距丢橙，向前补行 5 cm',138:'补行后停车，等待新下视确认',
      139:'近距丢黑，向前补行 5 cm',140:'闭爪直退 15 cm',
      141:'黑块已退 15 cm，等待车轮停稳',142:'复看黑块原位置，检查爪口有无蓝或橙',
-     143:'黑块复看未通过，进入 111 重找'});
+     143:'黑块复看未通过，进入 111 重找',144:'绕点已到，入口仍堵，暂缓后重选'});
+  const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
     '绕行段被挡','接近挡路块无路','上摄未就绪','该方向已试过','无其他合格候选',
@@ -410,6 +411,16 @@ const VisionXY = (() => {
       connected:!!(evidence&(1<<16)),target_count:(evidence>>>17)&255,aligned:!!(evidence&2)};
   }
   function readKey2Record(kind,r){
+    if(kind===28){
+      const data={type:'PICKUP',x:r.f32(),y:r.f32(),mate_x:r.f32(),mate_y:r.f32(),
+        separation_cm:r.f32(),depth_cm:r.f32(),expected:r.f32(),seconds:r.f32(),weight:r.f32(),
+        track_id:r.u32(),mate_track_id:r.u32(),
+        trip:r.u16(),stage:r.u8(),event:r.u8(),target_kind:r.u8(),mate_kind:r.u8(),
+        blockers:r.u8(),received:r.u8(),mate_visible:r.u8(),route:r.u8()};
+      requireWire(data.event<pickupEvents.length&&data.target_kind<=3&&data.mate_kind<=2&&
+        data.route<firstRoutes.length&&flag(data.mate_visible)&&r.u16()===0,'接取计划记录格式错误');
+      return {...data,event_name:pickupEvents[data.event]};
+    }
     if(kind===22){
       const epoch=r.u32(),reset=r.u8(),count=r.u8(),points=[];
       requireWire(flag(reset)&&count<=20,'回放地图记录格式错误');
@@ -505,6 +516,14 @@ const VisionXY = (() => {
       for(const k of 'old_x old_y new_x new_y old_s new_s old_p new_p old_weight new_weight old_out_cm new_out_cm old_back_cm new_back_cm'.split(' '))data[k]=r.f32();
       for(const k of 'stage reason old_kind new_kind old_zone new_zone old_origin new_origin old_route new_route old_value new_value old_return_route new_return_route'.split(' '))data[k]=r.u8();
       data.trip=r.u16()||2; // Older firmware left the field at zero.
+      if(r.offset<r.view.byteLength){
+        Object.assign(data,{old_mate:r.u8(),new_mate:r.u8(),old_n:r.u8(),new_n:r.u8()});
+        requireWire(data.old_mate<=2&&data.new_mate<=2,'选物伙伴格式错误');
+        const mateScores=[0,5,10];
+        data.old_q=.75**data.old_n;data.q=.75**data.new_n;
+        data.old_expected=data.old_p*(data.old_value+.6*mateScores[data.old_mate])*data.old_q;
+        data.new_expected=data.new_p*(data.new_value+.6*mateScores[data.new_mate])*data.q;
+      }
       requireWire(data.trip>=2&&data.stage>=201&&data.stage<=210&&data.new_kind>=1&&data.new_kind<=3,'KEY3 选物记录格式错误');
       return data;
     }
@@ -1355,13 +1374,13 @@ const VisionXY = (() => {
   function recordedFieldAt(records,startTick,time){
     const tracks=new Map(),trail=[];
     let epoch=null,pose=null,motion=null,sector=null,upper=null,plan=null,stage=null,lower=null;
-    let target=null,decision=null,black=null,expected=0,missing=false,next=null,breakTrail=false;
+    let target=null,decision=null,pickup=null,black=null,expected=0,missing=false,next=null,breakTrail=false;
     const at=r=>(r.tick-startTick)>>>0;
     for(const r of records){
       if(at(r)>time){if(!next)next=r;continue;}
       if(r.seq!==expected){missing=true;breakTrail=true;}
       expected=r.seq+1;
-      if(r.first_delivery){stage=r;pose=r;}
+      if(r.first_delivery){stage=r;pose=r;if(pickup&&pickup.trip!==r.trip)pickup=null;}
       if(r.type==='REPLAY_MAP'){
         if(r.reset||epoch!==r.epoch){tracks.clear();epoch=r.epoch;}
         for(const p of r.points)if(p.kind)tracks.set(p.track_id,p);else tracks.delete(p.track_id);
@@ -1373,6 +1392,7 @@ const VisionXY = (() => {
       else if(r.type==='REPLAY_TARGET')target=r;
       else if(r.type==='PLAN')plan=r.next_kind?r:null;
       else if(r.type==='DECISION'||r.type==='BLOCK_OPTIONS')decision=r;
+      else if(r.type==='PICKUP')pickup=r;
       else if(r.type==='LOWER_DIAG'){
         lower=lower?.seq===r.seq-1&&lower.tick===r.tick&&lower.reason===r.reason&&
           lower.latest.frame_id===r.latest.frame_id?{...r,frames:[...lower.frames,...r.frames]}:r;
@@ -1381,7 +1401,7 @@ const VisionXY = (() => {
     }
     if(next?.seq>expected)missing=true;
     const visibleUpper=upper&&(upper.age_ms??Infinity)+time-at(upper)<=400?upper.points:[];
-    return {tracks:[...tracks.values()],trail,pose,motion,sector,upper:visibleUpper,plan,stage,lower,target,decision,black,missing};
+    return {tracks:[...tracks.values()],trail,pose,motion,sector,upper:visibleUpper,plan,stage,lower,target,decision,pickup,black,missing};
   }
   function key2Jsonl(sessions,run){
     const records=sessions.records(run),summary=sessions.summary(run,records);
@@ -1608,6 +1628,16 @@ if(typeof document!=='undefined') {
     if(scene.decision?.type==='BLOCK_OPTIONS')lines.push('最近避让决策 '+(scene.decision.option_name??'')+
       ' · A/B/C/D 分/秒 '+scene.decision.weights.map(x=>x.toFixed(2)).join(' / '));
     else if(scene.decision)lines.push('最近选物分/秒 '+scene.decision.old_weight.toFixed(2)+' → '+scene.decision.new_weight.toFixed(2));
+    if(scene.pickup){
+      const p=scene.pickup;
+      lines.push(p.event_name+' · '+(VisionXY.kinds[p.target_kind]??'—')+
+        (p.track_id?' #'+p.track_id:'')+
+        (p.mate_kind?' + '+VisionXY.kinds[p.mate_kind]+(p.mate_track_id?' #'+p.mate_track_id:'')+
+          ' · 中心距 '+p.separation_cm.toFixed(1)+
+          ' / 前后差 '+p.depth_cm.toFixed(1)+' cm'+(p.mate_visible?'':' · 伙伴失视'):'')+
+        (p.seconds?' · 挡 '+p.blockers+' · '+p.expected.toFixed(2)+' 分 / '+p.seconds.toFixed(2)+' s = '+p.weight.toFixed(3):'')+
+        (p.received?' · 实收 '+p.received+' 块':''));
+    }
     if(m){
       lines.push('夹爪指令 '+m.grip+'° · 驱动'+(m.drive?'开启':'关闭')+' · 前进/横移/转向 '+m.target_forward+' / '+m.target_right+' / '+m.target_turn);
       lines.push(m.wheels.map(w=>'M'+w.motor+' '+w.target_cm_s+'→'+w.measured_cm_s+' cm/s · '+w.pwm_percent+'%').join('  |  '));
