@@ -95,6 +95,7 @@ static void MX_USART6_UART_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+#if !MOTOR_FULL_PWM_TEST
 static void move_with_telemetry(void)
 {
     move();
@@ -117,15 +118,23 @@ extern PID_t pid_motor1;
 
 static void motor_oled_task(void)
 {
+    hdz601_attitude_t attitude;
+
     /* Clear all four rows so shorter values do not leave old digits behind. */
     OLED_ClearArea(0, 0, 128, 64);
 
-    OLED_Printf2(0, 0, "Y:%.2fcm", (double)y_body);
-    OLED_Printf2(0, 16, "X:%.2fcm", (double)x_body);
-    OLED_Printf2(0, 32, "A:%.2fdeg",
-                 (double)(angle_body * 180.0f / 3.1415926f));
+    if (imu_fresh(HAL_GetTick()) && hdz601_get(&attitude)) {
+        OLED_Printf2(0, 0, "Pitch:%.2fdeg", (double)imu.pitch_deg);
+        OLED_Printf2(0, 16, "Roll:%.2fdeg", (double)attitude.roll);
+        OLED_Printf2(0, 32, "Yaw:%.2fdeg", (double)imu.raw_yaw);
+    } else {
+        OLED_Printf2(0, 0, "Pitch:--");
+        OLED_Printf2(0, 16, "Roll:--");
+        OLED_Printf2(0, 32, "Yaw:--");
+    }
     OLED_Printf2(0, 48, "Servo:%d", (int)servo_angle);
 }
+#endif
 
 /* USER CODE END 0 */
 
@@ -175,6 +184,12 @@ int main(void)
     MX_USART6_UART_Init();
     /* USER CODE BEGIN 2 */
     scheduler_init();
+#if MOTOR_FULL_PWM_TEST
+    Motor_Init();
+    encoder_init();
+    scheduler_add_task(Key_Update, 10U, 1U);
+    scheduler_add_task(motor_process, 20U, 2U);
+#else
     scheduler_add_task(key_with_telemetry, 10U, 1U);
 
     Motor_Init();
@@ -214,6 +229,7 @@ int main(void)
 
     scheduler_add_task(field_map_process, 5U, 2U); /* Independent map memory. */
     scheduler_add_task(move_with_telemetry, 20U, 3U);
+#endif
     
 
     /* USER CODE END 2 */
@@ -731,7 +747,7 @@ static void MX_UART5_Init(void)
 
   /* USER CODE END UART5_Init 1 */
   huart5.Instance = UART5;
-  huart5.Init.BaudRate = 115200;
+  huart5.Init.BaudRate = 256000;
   huart5.Init.WordLength = UART_WORDLENGTH_8B;
   huart5.Init.StopBits = UART_STOPBITS_1;
   huart5.Init.Parity = UART_PARITY_NONE;

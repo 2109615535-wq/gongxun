@@ -6,6 +6,8 @@
 
 extern TIM_HandleTypeDef htim1;
 
+#define MOTOR_PWM_OUTPUT_LIMIT (MOTOR_FULL_PWM_TEST ? MOTOR_SPEED_MAX : MOTOR_WHEEL_LIMIT)
+
 
 
 PID_t pid_motor1;
@@ -112,8 +114,8 @@ static void motor_set_speed(uint32_t channel, GPIO_TypeDef *port,
     uint32_t pulse;
 
     if (!motor_drive_enabled) speed = 0;
-    if (speed > MOTOR_WHEEL_LIMIT) speed = MOTOR_WHEEL_LIMIT;
-    if (speed < -MOTOR_WHEEL_LIMIT) speed = -MOTOR_WHEEL_LIMIT;
+    if (speed > MOTOR_PWM_OUTPUT_LIMIT) speed = MOTOR_PWM_OUTPUT_LIMIT;
+    if (speed < -MOTOR_PWM_OUTPUT_LIMIT) speed = -MOTOR_PWM_OUTPUT_LIMIT;
 
     /* Apply mounting direction after clamping so negation cannot overflow. */
     speed *= direction;
@@ -311,8 +313,8 @@ void MotorSetPWM(int32_t pwm1, int32_t pwm2, int32_t pwm3, int32_t pwm4)
     value = p2 < 0 ? -p2 : p2; if (value > peak) peak = value;
     value = p3 < 0 ? -p3 : p3; if (value > peak) peak = value;
     value = p4 < 0 ? -p4 : p4; if (value > peak) peak = value;
-    if (peak > MOTOR_WHEEL_LIMIT) {
-        scale = (float)MOTOR_WHEEL_LIMIT / peak;
+    if (peak > MOTOR_PWM_OUTPUT_LIMIT) {
+        scale = (float)MOTOR_PWM_OUTPUT_LIMIT / peak;
         p1 *= scale; p2 *= scale; p3 *= scale; p4 *= scale;
     }
     pid_motor1.output = p1; pid_motor2.output = p2;

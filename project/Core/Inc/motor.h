@@ -29,6 +29,10 @@
 
 #define MOTOR_SPEED_MAX 1000
 #define MOTOR_WHEEL_LIMIT 900 /* 90% maximum; 1000 remains the normalization/PWM denominator. */
+/* Build with MOTOR_FULL_PWM_TEST=1 for the isolated KEY1/KEY4 test firmware. */
+#ifndef MOTOR_FULL_PWM_TEST
+#define MOTOR_FULL_PWM_TEST 0
+#endif
 /* Disabled for comparison: uncomment the next line to restore the wheel ramp. */
 // #define MOTOR_WHEEL_ACCEL_ENABLE
 #define MOTOR_WHEEL_ACCEL_CM_S2 100.0f /* Inactive while MOTOR_WHEEL_ACCEL_ENABLE is commented. */

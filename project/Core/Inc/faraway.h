@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "stm32f4xx_hal.h"
 
-/* UART5 PC12 TX / PD2 RX, 115200 8N1, crossed TX/RX and common GND.
+/* UART5 PC12 TX / PD2 RX, 256000 8N1, crossed TX/RX and common GND.
  * Upstream uses the COBS-framed binary format defined in faraway.c.
  * Checksummed commands: ASCII body + '*' + CRC16-CCITT-FALSE (4 hex) + CR/LF.
  * C1,id,K,key_number              key=1..4, same as hardware actions
@@ -50,7 +50,7 @@ enum { FIRST_LOG_START = 8, FIRST_LOG_CHANGE, FIRST_LOG_END, FIRST_LOG_PLAN,
        FIRST_LOG_DECISION, FIRST_LOG_LOWER = 14, FIRST_LOG_MOUTH_REVERSE,
        FIRST_LOG_BLOCK_OPTIONS=19, FIRST_LOG_SWING, FIRST_LOG_CHASE_DRIVE,
        FIRST_LOG_MAP, FIRST_LOG_MOTION, FIRST_LOG_UPPER_POINTS, FIRST_LOG_SECTOR,
-       FIRST_LOG_TARGET, FIRST_LOG_BLACK_REVIEW, FIRST_LOG_PICKUP };
+       FIRST_LOG_TARGET, FIRST_LOG_BLACK_REVIEW, FIRST_LOG_PICKUP, FIRST_LOG_INSERT_PITCH };
 uint8_t hui_log_active(void);
 void hui_log_record(uint8_t kind, uint32_t tick, const void *data, uint8_t size);
 void hui_log_end(void);

@@ -15,7 +15,7 @@
 #define HUI_POS_TOL_CM 2.0f
 #define HUI_ANGLE_TOL_DEG 2.0f
 #define HUI_KEY3_POS_TOL_CM 4.0f
-#define HUI_KEY3_ANGLE_TOL_DEG 5.0f
+#define HUI_KEY3_MAX_FIX_CM 50.0f
 #define HUI_STOP_CM_S 2.0f
 #define HUI_SETTLE_MS 200U
 #define HUI_APPROACH_KP 5.0f
@@ -295,7 +295,8 @@ static void fix_position(const UpperFrame *zone, const FieldPose *pose, uint32_t
     dx = x - pose->x;
     dy = y - pose->y;
 
-    if (!(x >= 0.0f && x <= 300.0f && y >= 0.0f && y <= 300.0f)) {
+    if (!(x >= 0.0f && x <= 300.0f && y >= 0.0f && y <= 300.0f) ||
+        (run.embedded && hypotf(dx, dy) > HUI_KEY3_MAX_FIX_CM)) {
         observe_miss(REASON_OUTLIER, now, zone->flags, 1);
         return;
     }
@@ -458,7 +459,6 @@ static Plan scan_plan(uint8_t reason)
 static Plan terminal_plan(uint32_t now, uint8_t visual_fresh, uint8_t in_tolerance, float yaw)
 {
     Plan p = { HUI_ALIGN, ACTION_STOP, REASON_ANGLE_WAIT, 0, 0, 0 };
-    const float angle_tolerance = run.embedded ? HUI_KEY3_ANGLE_TOL_DEG : HUI_ANGLE_TOL_DEG;
 
     if (!run.terminal_active) {
         run.terminal_active = 1;
@@ -480,7 +480,7 @@ static Plan terminal_plan(uint32_t now, uint8_t visual_fresh, uint8_t in_toleran
     /* The accepted exposure fixes the field bearing; carry it over brief gaps. */
     run.bearing = angle_deg(run.good_heading + run.good_angle * DEG_RAD -
                             (yaw + (angle_imu - angle_body)));
-    if (fabsf(run.bearing) > angle_tolerance) {
+    if (fabsf(run.bearing) > HUI_ANGLE_TOL_DEG) {
         p.action = visual_fresh ? ACTION_CAMERA : ACTION_PREDICTED;
         p.reason = REASON_TURN;
         p.turn = HUI_TERMINAL_YAW_KP * run.bearing;
@@ -489,10 +489,6 @@ static Plan terminal_plan(uint32_t now, uint8_t visual_fresh, uint8_t in_toleran
     }
 
     p.reason = REASON_AT_POINT;
-    if (run.embedded) {
-        if (visual_fresh) p.stage = HUI_COMPLETE;
-        return p;
-    }
     /* Publish terminal alignment on entry. Recovery from a scan can go straight
      * to confirmation when both position and heading are already in tolerance. */
     if (run.stage != HUI_ALIGN && run.stage != HUI_CONFIRM && run.stage != HUI_REACQUIRE)
@@ -561,9 +557,15 @@ static Plan next_plan(uint32_t now, uint8_t hazard)
                   angle_deg(atan2f(run.zone.zx - field_map.robot.x,
                                    run.zone.zy - field_map.robot.y) - yaw);
 
+    if (run.embedded && in_tolerance) {
+        p.stage = HUI_COMPLETE;
+        p.reason = REASON_AT_POINT;
+        return p;
+    }
+
     /* A new fix can put the robot outside the stopping tolerance. Resume the
      * approach then; keep alignment through odometry jitter between fixes. */
-    if ((run.embedded || run.stage != HUI_INIT) &&
+    if (run.stage != HUI_INIT &&
         (in_tolerance || (run.terminal_active && !run.new_reference)))
         return terminal_plan(now, visual_fresh, in_tolerance, yaw);
 
@@ -660,11 +662,14 @@ static void update_run(uint8_t hazard, HuiMotionFilter filter)
         }
         p = next_plan(now, hazard);
         if (p.stage == HUI_PROTECT) run.settling = 0;
-        if (p.action == ACTION_STOP || (filter && !filter(p.stage,&p.forward,&p.right,&p.turn))) {
-            if (Motor_DriveEnabled()) Motor_SetDriveEnabled(0);
-        } else {
-            Motor_SetDriveEnabled(1);
-            body_move(p.forward, p.right, p.turn);
+        /* KEY3 writes the push command in this same control cycle. */
+        if (!run.embedded || p.stage != HUI_COMPLETE) {
+            if (p.action == ACTION_STOP || (filter && !filter(p.stage,&p.forward,&p.right,&p.turn))) {
+                if (Motor_DriveEnabled()) Motor_SetDriveEnabled(0);
+            } else {
+                Motor_SetDriveEnabled(1);
+                body_move(p.forward, p.right, p.turn);
+            }
         }
         changed = change_stage(p.stage, p.action, p.reason, now);
         task_info.reason = TASK_OK;
@@ -755,3 +760,4 @@ void hui_ku_end(uint8_t source)
 
 uint8_t hui_ku_controls(void) { return run.owns && !run.embedded; }
 HuiKuStage hui_ku_stage(void) { return run.stage; }
+float hui_ku_bearing_deg(void) { return run.bearing; }

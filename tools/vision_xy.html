@@ -51,7 +51,7 @@ input[type=number]{font:inherit;background:#101619;color:var(--ink);border:1px s
 <div id="key2-replay" class="key2-replay" hidden><div><svg id="key2-trails" viewBox="0 0 350 280" role="img" aria-label="纯里程推算和视觉修位后轨迹"></svg><div class="mini key2-legend"><span class="key2-odom">橙线 · 纯里程推算</span><span class="key2-corrected">青线 · 视觉修位后</span></div></div><ol id="key2-steps" aria-label="回库阶段及耗时"></ol></div></div>
 </section>
 <section class="stats" aria-label="接收概况">
-<div class="stat"><div class="label">数据来源</div><div id="source-value" class="value small">等待连接</div><div id="source-detail" class="detail">UART5 · 115200 · 8N1</div></div>
+<div class="stat"><div class="label">数据来源</div><div id="source-value" class="value small">等待连接</div><div id="source-detail" class="detail">UART5 · 256000 · 8N1</div></div>
 <div class="stat"><div class="label" id="count-label">当前画面目标</div><div id="count-value" class="value">—</div><div id="count-detail" class="detail">等待上摄像头报文</div></div>
 <div class="stat"><div class="label">主控观测年龄</div><div id="age-value" class="value">—</div><div class="detail">最近一次上视遥测中主控上报的年龄</div></div>
 <div class="stat"><div class="label">坐标状态</div><div id="valid-value" class="value small">暂无坐标</div><div id="valid-detail" class="detail">未知位置不绘制为原点</div></div>
@@ -120,11 +120,13 @@ const VisionXY = (() => {
     84:'停车确认',85:'原地扫描一圈',86:'回库对正完成',87:'保护停车',90:'回库失败'};
   taskNames[80]='KEY2 · 物资区进场对正';
   const firstStages={100:'首送初始化',101:'选一绿',102:'接近旧方位',103:'实时追绿',
-    104:'核对单绿',105:'放弃旧方位',106:'回物资区对正',107:'送入并释放',108:'直退 35 cm',109:'掉头',110:'空载搜索',
+    104:'核对单绿',105:'放弃旧方位',106:'接近物资区库前点',107:'开爪推进',108:'直退 15 cm',109:'向场内移动并掉头',110:'空载搜索',
     111:'后退 15 cm 恢复',112:'张爪原地摆转',
     201:'按权重选物',202:'按方位接近',203:'实时追物',204:'核验夹持',205:'放弃或重选',
-    206:'回目标库对正',207:'送入并释放',208:'直退 35 cm',209:'掉头',210:'空载扫描'};
-  const firstLegacyStages={...firstStages,108:'直退复核',208:'直退复核'};
+    206:'接近目标库前点',207:'开爪推进',208:'直退 15 cm',209:'向场内移动并掉头',210:'空载扫描'};
+  const firstPreviousStages={...firstStages,106:'回物资区对正',107:'送入并释放',108:'直退 35 cm',109:'掉头',
+    206:'回目标库对正',207:'送入并释放',208:'直退 35 cm',209:'掉头'};
+  const firstLegacyStages={...firstPreviousStages,108:'直退复核',208:'直退复核'};
   Object.assign(taskNames,firstStages);
   const firstReasons=['任务开始','按可行去回程选路','看见可追物块','复看接物口','载荷核验通过',
     '旧方位连续三帧复看为空','无安全路线','等待可用上视','等待可用下视','通道或转弯净空不足',
@@ -162,7 +164,11 @@ const VisionXY = (() => {
      137:'近距丢橙，向前补行 5 cm',138:'补行后停车，等待新下视确认',
      139:'近距丢黑，向前补行 5 cm',140:'闭爪直退 15 cm',
      141:'黑块已退 15 cm，等待车轮停稳',142:'复看黑块原位置，检查爪口有无蓝或橙',
-     143:'黑块复看未通过，进入 111 重找',144:'绕点已到，入口仍堵，暂缓后重选'});
+     143:'黑块复看未通过，进入 111 重找',144:'绕点已到，入口仍堵，暂缓后重选',
+     145:'近距丢黑，以 50 cm/s 向前补行 8 cm',
+     146:'退车停稳，夹持复验未通过',
+     147:'改收爪口内的合规物块',148:'进入库前点 4 cm 范围，开爪保持航向推进',
+     149:'抬头超过俯仰门限，车位按前进 30 cm 记账，开始直退',150:'直退满 15 cm，向场内移动并掉头'});
   const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
@@ -411,6 +417,12 @@ const VisionXY = (() => {
       connected:!!(evidence&(1<<16)),target_count:(evidence>>>17)&255,aligned:!!(evidence&2)};
   }
   function readKey2Record(kind,r){
+    if(kind===29){
+      const stage=r.u32(),imu_frame=r.u32(),pitch_deg=r.f32(),insert_cm=r.f32(),yaw_error_deg=r.f32();
+      // Older firmware exported a positive pitch at the transition.
+      requireWire((stage===107||stage===207)&&(pitch_deg< -5||pitch_deg>4),'KEY3 推进俯仰记录格式错误');
+      return {type:'INSERT_PITCH',stage,imu_frame,pitch_deg,insert_cm,yaw_error_deg};
+    }
     if(kind===28){
       const data={type:'PICKUP',x:r.f32(),y:r.f32(),mate_x:r.f32(),mate_y:r.f32(),
         separation_cm:r.f32(),depth_cm:r.f32(),expected:r.f32(),seconds:r.f32(),weight:r.f32(),
@@ -1331,7 +1343,7 @@ const VisionXY = (() => {
           const reason=firstReasons[r.reason]+(r.substage?' · KEY2 '+r.substage:'')+
             (r.route?' · '+firstRoutes[r.route]:'')+
             (r.zone_kind?' · '+kinds[r.zone_kind]:'');
-          step={to:r.stage,stage:(r.record_version>=3?firstStages:firstLegacyStages)[r.stage],
+          step={to:r.stage,stage:(r.record_version>=3?(r.reason>=148?firstStages:firstPreviousStages):firstLegacyStages)[r.stage],
             reason,relative_ms,...(r.trip?{trip:r.trip}:{})};
           timeline.push(step);
           if(r.type==='END')step.duration_ms=0;
@@ -1410,7 +1422,8 @@ const VisionXY = (() => {
       const first=records.find(record=>record.first_delivery);
       const twoTrip=first?.trip!==undefined;
       const version=first?.record_version??(twoTrip?2:1);
-      const stages=version>=3?firstStages:firstLegacyStages;
+      const pitchInsert=records.some(r=>r.type==='INSERT_PITCH'||(r.first_delivery&&r.reason>=148));
+      const stages=version>=3?(pitchInsert?firstStages:firstPreviousStages):firstLegacyStages;
       const format=version===4?'key3-weighted-delivery-run':twoTrip?'key3-two-delivery-run':'key3-first-delivery-run';
       const header={type:'HEADER',format,version,...run.meta,session_complete:summary.complete,
         stages,reasons:firstReasons,routes:firstRoutes,
@@ -1419,7 +1432,7 @@ const VisionXY = (() => {
         evidence_bits:{lower_fresh:1,upper_aligned:2,roi_centres:4,blue_xy:512,
           ...(version>=3?{}:{dock_normal:8,surveyed_travel:16,
             [twoTrip?'correct_object_inside':'correct_green_inside']:32,detached:64,rear_clear:128,stopped:256})},
-        ...(version>=3?{retreat_cm:35,retreat_speed_cm_s:50}:{})};
+        ...(version>=3?{retreat_cm:pitchInsert?15:35,retreat_speed_cm_s:50}:{})};
       return [header,...records.map(r=>({...r,relative_ms:(r.tick-run.meta.start_tick)>>>0,
         ...(r.trip&&r.type!=='LOWER_DIAG'&&r.type!=='MOUTH_REVERSE'?{target_name:r.target_kind?kinds[r.target_kind]:null,zone_name:r.zone_kind?kinds[r.zone_kind]:null}:{}),
         ...(r.type==='LOWER_DIAG'||r.type==='MOUTH_REVERSE'?{stage_name:stages[r.stage],reason_name:firstReasons[r.reason]}:{}),
@@ -1476,7 +1489,10 @@ if(typeof module!=='undefined')module.exports=VisionXY;
 if(typeof document!=='undefined') {
 (() => {
   const $=id=>document.getElementById(id),canvas=$('plot'),ctx=canvas.getContext('2d');
+  const telemetryBaudRate=256000;
+  const nanoUartUsb={vendorId:0x0d28,productId:0x4001};
   let port=null,reader=null,readTask=null,closing=false,mode='idle',snapshot=null,received=0,wireMs=0,selected=null;
+  let autoConnectNanoUart=true;
   let commandSeq=Date.now()>>>0,latestCommand=null,writeChain=Promise.resolve(),writeEpoch=0;
   const awaiting=new Map();
   let steerOpen=false,steerPacket=null,steerReceived=0,steerAssembly=0,steerSubscribedAt=-Infinity,steerLoaded=false;
@@ -2212,16 +2228,46 @@ if(typeof document!=='undefined') {
     catch(e){if(!closing)notice('串口连接中断：'+e.message,true);}
     finally{taskHistory.disconnect();eventHistory.disconnect();if(reader){reader.releaseLock();reader=null;}if(!closing){try{await p.close();}catch(e){}port=null;mode='idle';clearCommands();clearData(false);$('connect').textContent='连接遥测串口';$('demo').disabled=false;if(!$('notice').textContent)notice('串口连接已结束；地图保留为历史。');}}
   }
+  function isNanoUart(candidate){
+    const info=candidate?.getInfo?.();
+    return info?.usbVendorId===nanoUartUsb.vendorId&&info?.usbProductId===nanoUartUsb.productId;
+  }
+  async function openTelemetryPort(chosen){
+    await chosen.open({baudRate:telemetryBaudRate,dataBits:8,stopBits:1,parity:'none',flowControl:'none'});
+    port=chosen;mode='live';goodLines=badLines=binaryCrcErrors=0;transport=null;
+    packetClock=new VisionXY.PacketClock();clearData();$('connect').textContent='断开串口';$('demo').disabled=true;
+    notice(isNanoUart(chosen)?'已连接 nanoUART · '+telemetryBaudRate+' / 8N1，等待主控遥测……':'已打开串口，等待主控发送遥测数据……');
+    readTask=readLoop(chosen);
+  }
+  async function connectAuthorizedNanoUart(){
+    if(!autoConnectNanoUart||mode!=='idle'||port||closing||!navigator.serial) return;
+    mode='connecting';$('connect').disabled=true;
+    try{
+      const matches=(await navigator.serial.getPorts()).filter(isNanoUart);
+      if(matches.length===1) await openTelemetryPort(matches[0]);
+      else if(matches.length>1) notice('找到多个已授权的 nanoUART，请手动选择遥测串口。',true);
+    }catch(e){
+      notice('nanoUART 自动连接失败：'+e.message+'。可以点击连接遥测串口重试。',true);
+    }finally{
+      if(mode==='connecting') mode='idle';
+      $('connect').disabled=false;
+    }
+  }
   $('connect').addEventListener('click',async()=>{
-    if(port){await disconnect();return;}
+    if(mode==='connecting'||closing) return;
+    if(port){autoConnectNanoUart=false;await disconnect();return;}
     if(!navigator.serial){notice('此浏览器不支持 Web Serial。请用桌面版 Chrome 或 Edge 打开此 HTML 文件。',true);return;}
-    stopDemo();$('connect').disabled=true;mode='connecting';notice('请选择现有 UART5 遥测 COM 口（115200 / 8N1）。');
-    try{const chosen=await navigator.serial.requestPort();await chosen.open({baudRate:115200,dataBits:8,stopBits:1,parity:'none',flowControl:'none'});port=chosen;mode='live';goodLines=badLines=binaryCrcErrors=0;transport=null;packetClock=new VisionXY.PacketClock();clearData();$('connect').textContent='断开串口';$('demo').disabled=true;notice('已打开串口，等待主控发送遥测数据……');readTask=readLoop(chosen);}
+    stopDemo();$('connect').disabled=true;mode='connecting';notice('请选择 Wi-Fi 遥测 COM 口（'+telemetryBaudRate+' / 8N1）。');
+    try{
+      const chosen=await navigator.serial.requestPort();
+      await openTelemetryPort(chosen);
+      autoConnectNanoUart=isNanoUart(chosen);
+    }
     catch(e){mode='idle';port=null;notice(e.name==='NotFoundError'?'已取消串口选择。':'无法打开串口：'+e.message+'。请先关闭占用同一 COM 口的 SerialWeb 或其他软件。',e.name!=='NotFoundError');}
     finally{$('connect').disabled=false;}
   });
   $('demo').addEventListener('click',()=>{
-    if(mode==='demo'){stopDemo();return;}if(port)return;clearData();transport=null;mode='demo';$('demo').textContent='停止演示';notice('演示模式 · 以下为合成数据，不是实车测量，也没有连接串口。');let n=0;const demoHistory=[[],[],[],[]];
+    if(mode==='demo'){stopDemo();return;}if(port||mode==='connecting')return;clearData();transport=null;mode='demo';$('demo').textContent='停止演示';notice('演示模式 · 以下为合成数据，不是实车测量，也没有连接串口。');let n=0;const demoHistory=[[],[],[],[]];
     const sample=()=>{n++;const rx=260+15*Math.sin(n/24),ry=80+8*Math.cos(n/24),yaw=25*Math.sin(n/30),a=yaw*Math.PI/180,world=[[2350,1600],[2100,1900],[1700,1700],[1800,1200]],kinds=[1,2,3,4];
       const objects=world.map(([x,y],i)=>{const dx=x/10-rx,dy=y/10-ry,bx=dx*Math.cos(a)-dy*Math.sin(a),by=dx*Math.sin(a)+dy*Math.cos(a);return [kinds[i],Math.round(Math.hypot(bx,by)*10),Math.round(Math.atan2(bx,by)*18000/Math.PI),0];});
       const pose=[Math.round(rx*10),Math.round(ry*10),Math.round(yaw*100)];
@@ -2584,7 +2630,7 @@ if(typeof document!=='undefined') {
     const now=performance.now();
     serviceQueries(now);saveKey2Runs(now);renderKey2();renderRecordedField(now);renderHeading(now);
     set('source-value',demo?'演示数据':live?'实时串口':mode==='connecting'?'选择串口中':'等待连接',demo?'warn':live?'good':'');
-    set('source-detail',demo?'合成数据 · 非实车':'UART5 · 115200 · 8N1'+(live&&transport==='binary'?' · 二进制 v1':live&&transport==='legacy'?' · 旧版文本':''));
+    set('source-detail',demo?'合成数据 · 非实车':'UART5 · '+telemetryBaudRate+' · 8N1'+(live&&transport==='binary'?' · 二进制 v1':live&&transport==='legacy'?' · 旧版文本':''));
     $('mode-badge').lastElementChild.textContent=demo?'演示模式':(controlReady()?'双向控制':'遥测监视');$('mode-badge').classList.toggle('warn',demo);
     set('count-label',d.historical?'最近观测目标':p?.upper_partial?'当前遥测显示目标':'当前画面目标');set('count-value',p||d.historical?String(d.rows.length):'—');set('count-detail',p?d.points.length+' 个具有坐标 · '+(d.rows.length-d.points.length)+' 个坐标未知':'等待上摄像头报文');
     const reportedAge=(transport==='binary'?liveUpper?.p.age_ms:p?.age_ms)??null;
@@ -2700,8 +2746,16 @@ if(typeof document!=='undefined') {
     set('nav-target',goal?'主控目标：X '+goal.x.toFixed(1)+' / Y '+goal.y.toFixed(1)+' cm · '+goal.speed+' cm/s'+(elapsed>=1000?'（历史，状态未知）':p.mission&&p.mission.step===51?' · 已到达':''):'目标位置：—');
     renderLower(p,elapsed,live||demo);renderList(d);draw(d);drawField();renderSampling();renderSteer();
   }
-  if(!('serial' in navigator))notice('此浏览器没有 Web Serial 接口；可以先查看演示，实机请用桌面版 Chrome 或 Edge。');
   new ResizeObserver(()=>render()).observe(canvas.parentElement);setInterval(render,80);render();
+  if(navigator.serial){
+    navigator.serial.addEventListener('connect',event=>{
+      if(!autoConnectNanoUart||!isNanoUart(event.target)) return;
+      // A fast replug can arrive before the previous reader releases the port.
+      if(readTask&&isNanoUart(port)) void readTask.then(connectAuthorizedNanoUart);
+      else void connectAuthorizedNanoUart();
+    });
+    void connectAuthorizedNanoUart();
+  }else notice('此浏览器没有 Web Serial 接口；可以先查看演示，实机请用桌面版 Chrome 或 Edge。');
 })();
 }
 </script>

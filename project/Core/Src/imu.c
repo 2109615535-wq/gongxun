@@ -33,7 +33,8 @@ void imu_process(void)
         angle_imu += IMU_YAW_SIGN * delta * IMU_DEG_RAD;
         if (tick - imu.tick > IMU_TIMEOUT_MS) imu_next = imu_count = 0;
     }
-    imu.ready = true; imu.raw_yaw = attitude.yaw; imu.frame = frame; imu.tick = tick;
+    imu.ready = true; imu.raw_yaw = attitude.yaw; imu.pitch_deg = attitude.pitch;
+    imu.frame = frame; imu.tick = tick;
     if (imu_count && imu_history[(imu_next + IMU_HISTORY_SIZE - 1U) % IMU_HISTORY_SIZE].tick == tick) {
         imu_history[(imu_next + IMU_HISTORY_SIZE - 1U) % IMU_HISTORY_SIZE].yaw = angle_imu;
         return;

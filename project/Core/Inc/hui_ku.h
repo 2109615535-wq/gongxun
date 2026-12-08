@@ -32,5 +32,6 @@ void hui_ku_update_embedded(HuiMotionFilter filter);
 void hui_ku_cancel_embedded(void);
 uint8_t hui_ku_controls(void);
 HuiKuStage hui_ku_stage(void);
+float hui_ku_bearing_deg(void); /* Target bearing relative to the mapped vehicle heading. */
 
 #endif

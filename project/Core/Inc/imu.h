@@ -11,7 +11,7 @@
 
 typedef struct {
     uint32_t frame, tick;
-    float raw_yaw;
+    float raw_yaw, pitch_deg;
     bool ready;
 } ImuState;
 extern ImuState imu;

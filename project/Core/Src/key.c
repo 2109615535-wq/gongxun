@@ -1,4 +1,5 @@
 #include "key.h"
+#include "motor.h"
 #include "servo.h"
 #include "decode_move.h"
 #include "hui_ku.h"
@@ -9,6 +10,13 @@ static uint8_t key_state;
 static uint8_t key_down;
 static uint8_t key_up;
 int16_t servo_angle = (int16_t)SERVO_BOOT_ANGLE;
+
+#if MOTOR_FULL_PWM_TEST
+#define PWM_TEST_START (MOTOR_SPEED_MAX / 10)
+#define PWM_TEST_RAMP_MS 20000U
+static uint32_t pwm_test_started_ms;
+static int32_t pwm_test_duty;
+#endif
 
 static void key_run(void);
 
@@ -29,6 +37,14 @@ void Key_Update(void)
     uint8_t sample = Key_Read();
     uint8_t changed;
 
+#if MOTOR_FULL_PWM_TEST
+    static uint8_t initialized;
+    if (!initialized) {
+        key_sample = key_state = sample;
+        initialized = 1U;
+    }
+#endif
+
     if (sample == key_sample)
     {
         changed = sample ^ key_state;
@@ -39,10 +55,38 @@ void Key_Update(void)
 
     key_run();
     key_sample = sample;
+#if MOTOR_FULL_PWM_TEST
+    if (Motor_DriveEnabled()) {
+        const uint32_t elapsed = HAL_GetTick() - pwm_test_started_ms;
+        const int32_t duty = elapsed >= PWM_TEST_RAMP_MS ? MOTOR_SPEED_MAX :
+            PWM_TEST_START + (int32_t)((MOTOR_SPEED_MAX - PWM_TEST_START) * elapsed / PWM_TEST_RAMP_MS);
+        if (duty != pwm_test_duty) {
+            pwm_test_duty = duty;
+            MotorSetPWM(duty, duty, duty, duty);
+        }
+    }
+#endif
 }
 
 static uint8_t key_dispatch(uint8_t keys, uint8_t source)
 {
+#if MOTOR_FULL_PWM_TEST
+    (void)source;
+    if (keys & KEY_4) {
+        Motor_SetDriveEnabled(0);
+        return 0;
+    }
+    if (Key_Read() & KEY_4) return HUI_START_KEY4_HELD;
+    if (keys & KEY_1) {
+        if (!Motor_DriveEnabled()) {
+            pwm_test_started_ms = HAL_GetTick();
+            pwm_test_duty = PWM_TEST_START;
+            Motor_SetDriveEnabled(1);
+            MotorSetPWM(pwm_test_duty, pwm_test_duty, pwm_test_duty, pwm_test_duty);
+        }
+        return 0;
+    }
+#else
     if (keys & KEY_4) {
         const uint8_t first = first_delivery_controls();
         task_emergency_stop();
@@ -72,6 +116,7 @@ static uint8_t key_dispatch(uint8_t keys, uint8_t source)
 #else
     if (keys & KEY_2) return task_start_hui_ku(source, HUI_START_OK);
     if (keys & KEY_3) return first_delivery_start(source);
+#endif
 #endif
     return 1;
 }

@@ -41,7 +41,7 @@ const jsonl=V.key2Jsonl(runs,run);
 const rows=jsonl.trimEnd().split('\n').map(JSON.parse);
 assert.equal(rows[0].format,'key3-weighted-delivery-run');
 assert.equal(rows[0].version,4);
-assert.equal(rows[0].retreat_cm,35);
+assert.equal(rows[0].retreat_cm,15);
 assert.equal(rows[0].retreat_speed_cm_s,50);
 assert.equal(rows[1].stage,100);
 const end=rows.at(-2);
@@ -54,18 +54,16 @@ function expectGripWait(steps,trip,gripStage,returnStage){
   const closed=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===47);
   const black=closed?.target_kind===2;
   const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?140:134));
-  const settling=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?141:135));
-  const recheck=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?142:62));
   const returning=steps.find(r=>r.trip===trip&&r.from===gripStage&&r.stage===returnStage);
-  assert(closed&&backing&&settling&&recheck&&returning&&closed.cargo===0&&recheck.cargo===0&&returning.cargo>0);
+  const proof=steps.find(r=>r.type==='LOWER_DIAG'&&r.tick===returning?.tick&&r.stage===gripStage);
+  assert(closed&&backing&&proof&&returning&&closed.cargo===0&&returning.cargo>0);
   assert.equal(backing.relative_ms-closed.relative_ms,300);
-  assert(backing.tick<settling.tick&&settling.tick<recheck.tick);
-  assert(Math.abs(Math.hypot(settling.x-backing.x,settling.y-backing.y)-(black?15:5))<.1);
-  assert(returning.relative_ms>recheck.relative_ms);
+  assert(returning.tick>backing.tick);
+  assert(Math.hypot(returning.x-backing.x,returning.y-backing.y)<(black?15:5));
   if(black){
-    const advance=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===203&&r.reason===139);
-    assert(advance&&advance.tick<closed.tick&&returning.cargo===2);
-    assert(Math.abs(Math.hypot(closed.x-advance.x,closed.y-advance.y)-5)<.1);
+    const advance=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===203&&r.reason===145);
+    assert.equal(returning.cargo,2);
+    if(advance) assert(advance.tick<closed.tick&&Math.abs(Math.hypot(closed.x-advance.x,closed.y-advance.y)-8)<.1);
   }
 }
 expectGripWait(rows,1,104,106);
@@ -124,16 +122,20 @@ const plans=rows.filter(row=>row.type==='PLAN');
 assert(plans.some(row=>row.stage===103&&row.next_kind===1));
 assert(plans.some(row=>row.stage===106&&row.next_kind===3&&
   row.next.x===(end.team===1?165:135)&&row.next.y===(end.team===1?68:232)));
-assert(plans.some(row=>row.stage===107&&row.next_kind===4&&row.next.y===(end.team===1?32:268)));
-assert(plans.some(row=>row.stage===108&&row.next_kind===2&&row.next.y===(end.team===1?73:227)));
+assert(plans.some(row=>row.stage===107&&row.next_kind===4&&row.next.y===(end.team===1?38:262)));
+assert(plans.some(row=>row.stage===108&&row.next_kind===2&&row.next.y===(end.team===1?53:247)));
 const release=rows.find(r=>r.from===107&&r.stage===108);
 assert(Math.abs(release.y-(end.team===1?38:262))<.01);
+const pitch=rows.find(row=>row.type==='INSERT_PITCH');
+assert(pitch.stage===107&&pitch.imu_frame>0&&Math.abs(pitch.pitch_deg+5.01)<.001&&
+  Math.abs(pitch.insert_cm-36)<.01&&Math.abs(pitch.yaw_error_deg)<.01&&pitch.tick===release.tick);
+assert.equal(release.reason,149);
 assert(plans.every((row,i)=>i===0||row.tick-plans[i-1].tick>=250));
-assert(rows.some(row=>row.stage===107&&row.reason===27&&row.substage===86));
+assert(rows.some(row=>row.stage===107&&row.reason===148&&row.substage===86));
 assert.match(rows.at(-1).final_result,/KEY4/);
 assert(!rows.some(row=>row.stage===201));
 assert.match(String.fromCharCode(...Buffer.from(V.command(9,'K',[3]))),/^C1,9,K,3\*/);
-assert.equal(V.taskName({step:106}),'回物资区对正');
+assert.equal(V.taskName({step:106}),'接近物资区库前点');
 assert.equal(V.taskName({step:112}),'张爪原地摆转');
 {
   const rows=taggedRun(fixtures,'UPPER_WAIT').trimEnd().split('\n').map(JSON.parse);
@@ -164,7 +166,12 @@ assert.equal(V.taskName({step:112}),'张爪原地摆转');
   assert.equal(chase[2].target_turn_deg_s,25);
   console.log('PASS: KEY3 103 and 203 decode drive, commands, four wheel targets, measured speeds and PWM into JSONL');
 }
-for(const [label,option] of [['BLOCK_A',0],['BLOCK_B',1],['SWING_TIE',2],
+{
+  const events=taggedRun(fixtures,'BLOCK_A').trimEnd().split('\n').map(JSON.parse);
+  assert(events.some(e=>e.first_delivery&&e.from===203&&e.stage===204&&e.reason===147&&e.target_kind===2));
+  expectGripWait(events,2,204,206);
+}
+for(const [label,option] of [['BLOCK_B',1],['SWING_TIE',2],
                              ['SWING_RIGHT',2],['SWING_FAR',2],['BLOCK_D',3]]){
   const output=taggedRun(fixtures,label);
   const events=output.trimEnd().split('\n').map(JSON.parse);
@@ -210,11 +217,7 @@ console.log('PASS: firmware A/B/C/D weights and 112 left/right/return events dec
       assert.equal(decision.block_kind,4);
       assert.equal(rows.filter(r=>r.type==='BLOCK_OPTIONS'&&r.option===1).length,2);
     }else{
-      assert(decision.at_mouth&&decision.target_kind===3&&decision.block_kind===1&&decision.weights[0]>0);
-      if(label==='FIELD_A_NO_UPPER'){
-        assert.equal(decision.option,0);
-        assert(rows.some(r=>r.first_delivery&&r.stage===204&&r.target_kind===1&&r.reason===113));
-      }
+      assert(rows.some(r=>r.first_delivery&&r.from===203&&r.stage===204&&r.target_kind===1&&r.reason===147));
     }
     if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),record,'utf8');
   }
@@ -232,13 +235,13 @@ console.log('PASS: firmware A/B/C/D weights and 112 left/right/return events dec
     assert(legacy && legacy.rejection_masks===undefined && legacy.rejection_reasons===undefined);
     console.log('PASS: previous all-zero BLOCK_OPTIONS record decodes without invented rejection reasons');
   }
-  console.log('PASS: D exports zero score, rejection reasons, movement and renewed pursuit; A scores without an upper source');
+  console.log('PASS: D exports search movement; the legal mouth load takes over with or without an upper frame');
 }
-for(const [label,reason] of [['ORANGE_RECHECK_OK',130],['ORANGE_RECHECK_EMPTY',131],['ORANGE_RECHECK_TIMEOUT',132]]){
+for(const [label,reason] of [['ORANGE_RECHECK_OK',130],['ORANGE_RECHECK_EMPTY',131],['ORANGE_RECHECK_TIMEOUT',146]]){
   const events=taggedRun(fixtures,label).trimEnd().split('\n').map(JSON.parse);
   const backup=events.find(r=>r.type==='LOWER_DIAG'&&r.reason===128);
   assert(backup?.frames.some(frame=>frame.vote_name==='橙块在爪区外，待复验'));
-  assert(events.some(r=>r.first_delivery&&r.stage===111&&r.reason===129));
+  assert.equal(events.some(r=>r.first_delivery&&r.stage===111&&r.reason===129),reason!==130);
   assert(events.some(r=>r.first_delivery&&r.stage===(reason===130?206:203)&&r.reason===reason));
 }
 {
@@ -273,7 +276,7 @@ console.log('PASS: orange ROI ambiguity and closed reverse decode; a viable crow
   console.log('PASS: blocked green/orange replay exports observation travel before trying targets again');
 }
 if(process.argv[3])fs.writeFileSync(process.argv[3],jsonl,'utf8');
-console.log('PASS: KEY3 binary -> version-4 JSONL, release action and 35 cm plan, KEY4 interrupts reversing');
+console.log('PASS: KEY3 binary -> version-4 JSONL, pitch trigger and 15 cm plan, KEY4 interrupts reversing');
 
 function taggedRun(input,label){
   const sessions=new V.Key2Runs();
@@ -318,10 +321,10 @@ function taggedRun(input,label){
   const dump=taggedRun(fixtures,'LEGAL_MIXED_CARGO');
   const steps=dump.trimEnd().split('\n').map(JSON.parse);
   expectGripWait(steps,2,204,206);
-  const closing=steps.find(r=>r.type==='LOWER_DIAG'&&r.trip===2&&r.stage===204&&r.reason===47);
-  assert(closing?.frames.some(f=>f.vote===1&&f.objects.filter(o=>o.in_roi).map(o=>o.kind).join(',')==='1,2'));
+  const proof=steps.find(r=>r.type==='LOWER_DIAG'&&r.trip===2&&r.stage===204&&r.reason===140);
+  assert(proof?.frames.some(f=>f.vote===1&&f.objects.filter(o=>o.in_roi).map(o=>o.kind).join(',')==='1,2'));
   const release=steps.find(r=>r.from===207&&r.stage===208&&r.trip===2);
-  assert(release&&release.target_kind===1&&release.zone_kind===(release.team===1?8:6)&&release.released_count===2);
+  assert(release&&release.target_kind===2&&release.zone_kind===(release.team===1?8:6)&&release.released_count===2);
   assert(!steps.some(r=>r.trip===2&&r.stage===111));
   assert(steps.some(r=>r.stage===206&&r.trip===2&&r.reason_name==='载荷核验通过'));
   if(process.env.KEY3_LEGAL_CARGO_JSONL)fs.writeFileSync(process.env.KEY3_LEGAL_CARGO_JSONL,dump,'utf8');
@@ -430,7 +433,7 @@ if(process.env.KEY3_V3_WIRE){
   assert.equal(old.at(-1).final_result,'两趟动作完成');
   console.log('PASS: version-3 KEY3 still decodes the original two trips');
 }
-for(const label of ['FIRST_DROP_SWEEP','FIRST_DROP_SEEN','REDOCK_FROM_83','REDOCK_FROM_85']){
+for(const label of ['FIRST_DROP_SWEEP','FIRST_DROP_SEEN','DOCK_WITH_VISION','DOCK_WITHOUT_VISION']){
   const dump=taggedRun(fixtures,label);
   const rows=dump.trimEnd().split('\n').map(JSON.parse);
   if(label.startsWith('FIRST_DROP')){
@@ -440,12 +443,11 @@ for(const label of ['FIRST_DROP_SWEEP','FIRST_DROP_SEEN','REDOCK_FROM_83','REDOC
     assert.deepEqual(turns,label.endsWith('SWEEP')?[59,60,61]:[59,60]);
     assert(rows.some(r=>r.stage===103&&r.reason===2&&r.seq>rows.findLast(t=>[59,60,61].includes(t.reason)).seq));
   }else{
-    const previous=label.endsWith('83')?83:85;
-    const reapproach=rows.find(r=>r.type==='STEP'&&r.from===previous&&r.to===82&&r.reason===2);
-    assert(reapproach&&Math.hypot(reapproach.dx,reapproach.dy)>4);
-    assert(rows.some(r=>r.type==='NAV'&&r.tick===reapproach.tick&&r.stage===82&&
-      Math.hypot(r.target_forward,r.target_right)>0));
-    assert(rows.some(r=>r.stage===107&&r.seq>reapproach.seq));
+    const approach=label==='DOCK_WITH_VISION'?82:81;
+    assert(rows.some(r=>r.type==='NAV'&&r.stage===approach&&Math.hypot(r.target_forward,r.target_right)>0));
+    assert(rows.some(r=>r.type==='STEP'&&r.from===approach&&r.to===86));
+    assert(rows.some(r=>r.from===106&&r.stage===107&&r.reason===148));
+    assert(!rows.some(r=>r.type==='STEP'&&[83,84,85].includes(r.to)));
   }
   if(process.env.KEY3_DROP_DOCK_EXPORT)fs.writeFileSync(process.env.KEY3_DROP_DOCK_EXPORT+'-'+label+'.jsonl',dump,'utf8');
   console.log('PASS: KEY3 '+label+' firmware state and motion decoded');
@@ -502,8 +504,8 @@ for(const label of ['BLACK','SECOND']){
   expectGripWait(steps,3,204,206);
   assert(steps.some(r=>r.from===107&&r.stage===108&&r.released_count===1&&r.cargo===0));
   assert(steps.some(r=>r.from===207&&r.stage===208&&r.released_count===2&&r.cargo===0));
-  assert(steps.some(r=>r.from===108&&r.stage===109&&r.reason===38));
-  assert(steps.some(r=>r.from===208&&r.stage===209&&r.reason===38));
+  assert(steps.some(r=>r.from===108&&r.stage===109&&r.reason===150));
+  assert(steps.some(r=>r.from===208&&r.stage===209&&r.reason===150));
   assert(!steps.some(r=>r.type==='DELIVERY'));
   assert(steps.some(r=>r.stage===210&&r.reason===122));
   assert.match(steps.at(-1).final_result,/本趟超时 · 已松爪 3 次/);
@@ -592,7 +594,7 @@ async function browser(frames,targetStage){
     if(targetStage===202)assert.match(output,/"upper_observation":\{"status":"fault"/);
     else if(targetStage===203)assert.match(output,/"type":"CHASE_DRIVE"/);
     else if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
-    else assert.match(output,/已松爪，按 50 cm\/s 直退 35 cm/);
+    else assert.match(output,/抬头超过俯仰门限，车位按前进 30 cm 记账，开始直退/);
     assert.match(await page.locator('#task-state').textContent(),new RegExp('任务号 '+targetStage));
     if(targetStage===108){
       assert.match(await page.locator('#task-reason').textContent(),/第 1 趟 · 已松爪 1 次.*KEY4/);
