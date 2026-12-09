@@ -172,7 +172,9 @@ const VisionXY = (() => {
      151:'直走和绕行受阻，开爪驶向挡块',152:'原地转一圈拨开物块',
      153:'转满一圈，等待新上视重选',154:'解围动作未完成，保护停车',
      155:'近距丢目标，直行最多 35 cm 并查看下视',156:'爪内载荷不合规，直退 15 cm 后重选',
-     157:'直行 35 cm 未接到合规物块，重新选物',158:'下摄确认蓝块入爪，停车等爪张开'});
+     157:'直行 35 cm 未接到合规物块，重新选物',158:'下摄确认蓝块入爪，停车等爪张开',
+     159:'摆转后爪内载荷不合规，张爪后退 15 cm',160:'摆转后退复验仍有不合规物块，保护停车',
+     161:'推进满 2.5 秒，车位按前进 30 cm 记账，开始直退 15 cm'});
   const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockOptionSlots=decision=>decision.option===2||decision.seconds[2]||decision.rejection_masks?.[2]
@@ -405,7 +407,7 @@ const VisionXY = (() => {
     const reason=r.u8(),event=r.u8(),target_kind=r.u8(),count=r.u8();
     const phases=['enter','segment_start','segment_stop','recheck','interrupted'];
     const observed=event===0||event===3;
-    requireWire(r.u16()===0&&trip>0&&segment>0&&[10,64,65].includes(reason)&&event<phases.length&&
+    requireWire(r.u16()===0&&trip>0&&segment>0&&[10,64,65,159].includes(reason)&&event<phases.length&&
       target_kind<=3&&Number.isFinite(distance_cm)&&distance_cm>=0&&count<=cameraObjectCapacity&&
       (mask&~0x21e)===0&&!!mask===!!count&&(observed||(!frame&&!count)),
       'KEY3 错物后退记录格式错误');
@@ -700,8 +702,10 @@ const VisionXY = (() => {
           schema_version,...(acked===null?{}:{stream_ack:acked})};
       }
       case 13:{
-        const boot_id=r.u32(),session_id=r.u32(),request_start=r.u32(),scan_next=r.u32(),count=r.u8(),records=[],record_errors=[];
-        requireWire(boot_id>0&&session_id>0&&scan_next>=request_start&&scan_next-request_start>=count,'无效 KEY2 记录区间');
+        const boot_id=r.u32(),session_id=r.u32(),request_start=r.u32(),scan_next=r.u32(),flags=r.u8(),records=[],record_errors=[];
+        const count=flags&0x7f,more=!!(flags&0x80);
+        requireWire(boot_id>0&&session_id>0&&scan_next>=request_start&&scan_next-request_start>=count&&
+          (!more||scan_next>request_start),'无效 KEY2 记录区间');
         let previous=request_start-1;
         for(let i=0;i<count;i++){
           const seq=r.u32(),tick=r.u32(),kind=r.u8(),length=r.u8();
@@ -714,7 +718,8 @@ const VisionXY = (() => {
           }catch(error){record_errors.push({seq,reason:error.message});}
           previous=seq;
         }
-        return {boot_id,session_id,request_start,scan_next,records,...(record_errors.length?{record_errors}:{})};
+        return {boot_id,session_id,request_start,scan_next,records,...(more?{more:true}:{}),
+          ...(record_errors.length?{record_errors}:{})};
       }
       case 14:{
         const session=r.u32(),start_tick=r.u32(),end_tick=r.u32(),dropped_records=r.u32(),missing_samples=r.u32(),
@@ -1497,6 +1502,7 @@ if(typeof document!=='undefined') {
 (() => {
   const $=id=>document.getElementById(id),canvas=$('plot'),ctx=canvas.getContext('2d');
   const telemetryBaudRate=256000;
+  const key3ReadWindow=0x0400;
   const nanoUartUsb={vendorId:0x0d28,productId:0x4001};
   let port=null,reader=null,readTask=null,closing=false,mode='idle',snapshot=null,received=0,wireMs=0,selected=null;
   let autoConnectNanoUart=true;
@@ -1996,6 +2002,7 @@ if(typeof document!=='undefined') {
         selectEpoch(data.epoch,false);binaryInfo=data;
         if(snapshot){snapshot.field={...snapshot.field,origin:data.origin,extrinsic:data.extrinsic};mapMemory.field=snapshot.field;}
         transportLog(packet,encoded,'info',data);
+        if(data.capabilities&key3ReadWindow)serviceQueries(now);
         break;
       case 6:
         selectEpoch(data.epoch);binaryStats=data;mapMemory.binaryUpdate(data,tick,now,assemblyMs);
@@ -2046,20 +2053,27 @@ if(typeof document!=='undefined') {
           key2ReadFailure=null;key2AckAt=-Infinity;
           if(run&&!key2Pinned)key2Selected=run.key;
         }
+        if(key2WindowEnabled(run))serviceQueries(now);
         break;
       }
       case 13:{
         const run=key2Runs.chunk(data);
         if(run?.key===key2Runs.current){
           key2ReplyAt=now;
-          if(key2Read?.start===data.request_start){
+          const request=key2Read;
+          if(request&&(request.window?data.request_start>=request.start:data.request_start===request.start)){
+            if(request.window&&data.more){request.at=now;break;}
             const next=key2Runs.nextRead(run);
             const blocked=data.record_errors?.find(({seq})=>seq===next);
             if(blocked)noteKey2ReadFailure(run,blocked.seq,blocked.reason);
-            else if(next===data.request_start&&run.meta.sealed)
+            else if(next===request.start&&run.meta.sealed)
               noteKey2ReadFailure(run,next,'补读返回空包，序号未推进');
             else key2ReadFailure=null;
             key2Read=null;
+            if(request.window){
+              key2ReadAt=next>request.start?now:now+100;
+              serviceQueries(now);
+            }
           }
         }
         break;
@@ -2243,7 +2257,7 @@ if(typeof document!=='undefined') {
     return info?.usbVendorId===nanoUartUsb.vendorId&&info?.usbProductId===nanoUartUsb.productId;
   }
   async function openTelemetryPort(chosen){
-    await chosen.open({baudRate:telemetryBaudRate,dataBits:8,stopBits:1,parity:'none',flowControl:'none'});
+    await chosen.open({baudRate:telemetryBaudRate,dataBits:8,stopBits:1,parity:'none',flowControl:'none',bufferSize:16384});
     port=chosen;mode='live';goodLines=badLines=binaryCrcErrors=0;transport=null;
     packetClock=new VisionXY.PacketClock();clearData();$('connect').textContent='断开串口';$('demo').disabled=true;
     notice(isNanoUart(chosen)?'已连接 nanoUART · '+telemetryBaudRate+' / 8N1，等待主控遥测……':'已打开串口，等待主控发送遥测数据……');
@@ -2437,6 +2451,7 @@ if(typeof document!=='undefined') {
       key2ReadFailure=null;
     }
   }
+  function key2WindowEnabled(run){return run?.meta.schema_version===3&&!!(binaryInfo?.capabilities&key3ReadWindow);}
   function serviceKey2(now){
     const run=key2MetaSeen?key2Runs.runs.get(key2Runs.current):null;
     if(key2Read&&now-key2Read.at>=1550){
@@ -2464,10 +2479,11 @@ if(typeof document!=='undefined') {
       if(sendQuery('KRUN?,'+nonce+'\n')){key2MetaAt=now;return true;}
     }
     if(!pending||key2Read||now<key2ReadAt)return false;
+    const window=key2WindowEnabled(run);
     const quiet=!stream&&run.meta.sealed&&!!(binaryInfo?.capabilities&0x200);
-    if(!sendQuery((quiet?'KREADQ,':'KREAD,')+run.meta.boot_id+','+run.meta.session_id+','+start+'\n'))return false;
+    if(!sendQuery((window?'KREADW,':quiet?'KREADQ,':'KREAD,')+run.meta.boot_id+','+run.meta.session_id+','+start+'\n'))return false;
     if(quiet)key2QuietRequested=true;
-    key2Read={start,at:now};key2ReadAt=now+100;
+    key2Read={start,at:now,window};key2ReadAt=window?now:now+100;
     return true;
   }
   function renderMemory(points,active){
@@ -2684,7 +2700,7 @@ if(typeof document!=='undefined') {
         const swing=records.findLast(r=>r.type==='SWING'&&r.trip===last?.trip);
         if(swing && last?.reason<123)currentReason+=' · 左 '+swing.left_count+' / 右 '+swing.right_count+'，向'+swing.direction+'摆';
       }
-      if(m.step===111&&last?.stage===111&&last.reason>=64&&last.reason<=67){
+      if(m.step===111&&last?.stage===111&&(last.reason>=64&&last.reason<=67||last.reason===159)){
         const recovery=records.findLast(r=>r.type==='MOUTH_REVERSE'&&r.trip===last.trip);
         if(recovery)currentReason+=' · 第 '+recovery.segment+' 段'+
           (recovery.phase==='segment_stop'?' · 已退 '+recovery.distance_cm.toFixed(1)+' cm':'');

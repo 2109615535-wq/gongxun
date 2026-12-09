@@ -130,6 +130,15 @@ const pitch=rows.find(row=>row.type==='INSERT_PITCH');
 assert(pitch.stage===107&&pitch.imu_frame>0&&Math.abs(pitch.pitch_deg+4.01)<.001&&
   Math.abs(pitch.insert_cm-36)<.01&&Math.abs(pitch.yaw_error_deg)<.01&&pitch.tick===release.tick);
 assert.equal(release.reason,149);
+{
+  const timeoutRows=taggedRun(fixtures,'INSERT_TIMEOUT').trimEnd().split('\n').map(JSON.parse);
+  const push=timeoutRows.find(row=>row.first_delivery&&row.stage===207);
+  const retreat=timeoutRows.find(row=>row.first_delivery&&row.from===207&&row.stage===208);
+  assert.equal(retreat.tick-push.tick,2500);
+  assert.match(retreat.reason_name,/推进满 2\.5 秒.*前进 30 cm/);
+  assert(!timeoutRows.some(row=>row.type==='INSERT_PITCH'));
+  console.log('PASS: KEY3 207 timeout exports a distinct retreat reason at 2500 ms');
+}
 assert(plans.every((row,i)=>i===0||row.tick-plans[i-1].tick>=250));
 assert(rows.some(row=>row.stage===107&&row.reason===148&&row.substage===86));
 assert.match(rows.at(-1).final_result,/KEY4/);
@@ -187,7 +196,7 @@ for(const label of ['SWING_TIE','SWING_RIGHT']){
   const events=output.trimEnd().split('\n').map(JSON.parse);
   const entry=events.find(e=>e.first_delivery&&e.stage===112&&e.reason===116);
   const right=label==='SWING_RIGHT';
-  assert.equal(entry.from,right?207:203);
+  assert.equal(entry.from,203);
   const proof=events.find(e=>e.type==='LOWER_DIAG'&&e.stage===112&&e.reason===116);
   assert(proof?.frames.some(f=>f.objects.some(o=>o.kind===4&&o.in_roi)));
   assert(!events.some(e=>e.type==='BLOCK_OPTIONS'||e.type==='MOUTH_REVERSE'));
@@ -329,14 +338,14 @@ function taggedRun(input,label){
   assert(stops.every(row=>Math.abs(row.distance_cm-15)<.01&&row.frame_id===null));
   const checks=segments.filter(row=>row.phase==='recheck');
   assert.deepEqual(checks.map(row=>row.mouth_result),['occupied','empty']);
-  assert.deepEqual(checks.map(row=>row.roi_kinds),[['橙块'],[]]);
+  assert.deepEqual(checks.map(row=>row.roi_kinds),[['绿块','橙块'],[]]);
   assert(checks.every((row,i)=>row.tick>stops[i].tick&&Number.isInteger(row.frame_id)));
   assert(checks[1].frame_id>checks[0].frame_id);
   assert(steps.some(row=>row.from===111&&row.stage===203&&row.reason===68&&
     row.target_kind===3&&row.tick>=checks[1].tick));
   assert(!steps.some(row=>row.reason===48));
   if(process.env.KEY3_MOUTH_REVERSE_JSONL)fs.writeFileSync(process.env.KEY3_MOUTH_REVERSE_JSONL,dump,'utf8');
-  console.log('PASS: KEY3 export records mixed material and orange then orange, both 15 cm legs and each post-stop frame');
+  console.log('PASS: KEY3 export records the mixed load, both 15 cm legs and each post-stop frame');
 
   const interrupted=taggedRun(fixtures,'MOUTH_REVERSE_KEY4').trimEnd().split('\n').map(JSON.parse);
   const abort=interrupted.find(row=>row.type==='MOUTH_REVERSE'&&row.phase==='interrupted');
@@ -357,35 +366,40 @@ function taggedRun(input,label){
   if(process.env.KEY3_LEGAL_CARGO_JSONL)fs.writeFileSync(process.env.KEY3_LEGAL_CARGO_JSONL,dump,'utf8');
   console.log('PASS: one green and one black vote as one legal load and deliver to the original material bay');
 }
-for(const label of ['CLEAR_SWING_EMPTY','CLEAR_SWING_STUCK','CLEAR_SWING_TIMEOUT']){
+for(const label of ['CLEAR_SWING_EMPTY','CLEAR_SWING_REVERSE','CLEAR_SWING_TIMEOUT']){
   const dump=taggedRun(fixtures,label);
   const steps=dump.trimEnd().split('\n').map(JSON.parse);
   const legs=steps.filter(r=>r.type==='MOUTH_REVERSE'&&r.phase==='segment_start');
   const checks=steps.filter(r=>r.type==='MOUTH_REVERSE'&&r.phase==='recheck');
-  assert.deepEqual(legs.map(r=>r.segment),[1,2]);
-  assert.deepEqual(checks.map(r=>r.roi_kinds),[['绿块','橙块'],['绿块','橙块']]);
+  const reversed=label==='CLEAR_SWING_REVERSE';
+  assert.deepEqual(legs.map(r=>r.segment),reversed?[1,2,1]:[1,2]);
+  assert.deepEqual(checks.map(r=>r.roi_kinds),reversed?[['绿块','橙块'],['绿块','橙块'],[]]:[['绿块','橙块'],['绿块','橙块']]);
   const start=steps.find(r=>r.first_delivery&&r.from===111&&r.stage===112);
   assert(start&&start.tick===checks[1].tick);
-  assert(!steps.some(r=>r.first_delivery&&r.stage===111&&r.seq>start.seq));
+  assert.equal(steps.some(r=>r.first_delivery&&r.from===112&&r.stage===111&&r.reason===159),reversed);
   const swings=steps.filter(r=>r.type==='SWING');
   assert.deepEqual(swings.map(r=>r.reason),label==='CLEAR_SWING_TIMEOUT'?[116,117]:[116,117,124]);
   assert(Math.abs(Math.abs(swings[1].relative_deg)-135)<2);
   if(label==='CLEAR_SWING_TIMEOUT'){
     assert(steps.some(r=>r.stage===112&&r.first_delivery&&r.reason===127));
     assert(steps.at(-2).stage===112 && steps.at(-2).reason===22);
+  }else if(reversed){
+    assert.match(legs.at(-1).reason_name,/摆转后爪内载荷不合规/);
+    assert(steps.some(r=>r.from===111&&r.stage===203&&r.reason===68));
   }else{
     assert(steps.some(r=>r.stage===112&&r.first_delivery&&r.reason===123));
     const clear=steps.find(r=>r.type==='LOWER_DIAG'&&r.stage===112&&r.reason===126);
     assert(clear?.latest.status==='empty'&&clear.tick>swings[2].tick);
     assert(steps.some(r=>r.from===112&&r.stage===203&&r.tick===clear.tick));
-    const jam=steps.find(r=>r.type==='LOWER_DIAG'&&r.stage===112&&r.reason===125);
-    if(label==='CLEAR_SWING_STUCK'){
-      assert(jam?.frames.some(f=>f.objects.some(o=>o.kind===3&&o.in_roi)));
-      assert(clear.tick-jam.tick>=9000);
-    }else assert(!jam);
   }
   if(process.env.KEY3_CLEAR_SWING_EXPORT)fs.writeFileSync(process.env.KEY3_CLEAR_SWING_EXPORT+'-'+label+'.jsonl',dump,'utf8');
-  console.log('PASS: KEY3 '+label+' records exactly two retreat legs and one clearance swing');
+  console.log('PASS: KEY3 '+label+' exports the clearance swing and its resulting recovery');
+}
+{
+  const rows=taggedRun(fixtures,'SWING_RECEIVE_BLACK').trimEnd().split('\n').map(JSON.parse);
+  assert(rows.some(r=>r.first_delivery&&r.from===112&&r.stage===204&&r.reason===147&&r.target_kind===2));
+  assert(rows.some(r=>r.first_delivery&&r.from===204&&r.stage===206&&r.reason===4&&r.target_kind===2));
+  console.log('PASS: KEY3 post-swing black cargo exports direct grip verification and material-bay return');
 }
 {
   const steps=taggedRun(fixtures,'ROI_205').trimEnd().split('\n').map(JSON.parse);
@@ -555,15 +569,18 @@ for(const label of ['BLACK','SECOND']){
   console.log('PASS: KEY3 '+label+' same-session JSONL with three releases, new trip decisions and scan stop');
 }
 
-async function browser(frames,targetStage){
+async function browser(frames,targetStage,fast=false){
   const {chromium}=require('playwright');
   const app=await chromium.launch({channel:'msedge',headless:true});
   try{
     const page=await app.newPage({acceptDownloads:true});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(({frames,targetStage})=>{
+    await page.addInitScript(({frames,targetStage,fast})=>{
       let tick=1000,seq=0,state=0,controller,timer;
+      let dropped=false;
+      window.logRequestsForTest=[];
+      window.logAcksForTest=[];
       const little=(n,len)=>Array.from({length:len},(_,i)=>(n>>>(8*i))&255);
       const u16=n=>little(n,2),u32=n=>little(n,4);
       function emit(type,payload){
@@ -586,13 +603,14 @@ async function browser(frames,targetStage){
       }
       let resetFlags=0x06000000;
       function info(){
-        emit(5,[...u32(1),...u32(2850),...u32(695),...u32(0),...Array(12).fill(0),...u16(0x1ef),...u32(resetFlags)]);
+        emit(5,[...u32(1),...u32(2850),...u32(695),...u32(0),...Array(12).fill(0),...u16(fast?0x5ef:0x1ef),...u32(resetFlags)]);
       }
       window.resetForTest=()=>{
         tick=0;seq=0;state=0;resetFlags=0x10000000;
         live();info();
       };
-      const fake={async open(){
+      const fake={async open(options){
+        window.serialOptionsForTest=options;
         this.readable=new ReadableStream({start(c){controller=c;}});
         this.writable=new WritableStream({write(bytes){
           const text=new TextDecoder().decode(bytes).trim();
@@ -601,6 +619,18 @@ async function browser(frames,targetStage){
             emit(9,[0,0]);
           }else if(text.startsWith('KRUN?')&&state){
             emit(12,frames[0].body);
+          }else if(text.startsWith('KREADW,')){
+            const request=Number(text.split(',').at(-1));
+            window.logRequestsForTest.push(request);
+            const batch=frames.filter(p=>p.type===13&&p.start>=request).slice(0,8);
+            batch.forEach((p,i)=>{
+              if(i===1&&!dropped){dropped=true;window.logMissingForTest=p.start;seq++;return;}
+              const body=p.body.slice();
+              if(i+1<batch.length)body[16]|=0x80;
+              emit(13,body);
+            });
+          }else if(text.startsWith('KACK,')){
+            window.logAcksForTest.push(Number(text.split(',').at(-1)));
           }else if(text.startsWith('KREAD,')){
             const request=Number(text.split(',').at(-1));
             const p=frames.find(p=>p.type===13&&p.start===request);
@@ -613,8 +643,9 @@ async function browser(frames,targetStage){
         }});
         live();timer=setInterval(live,100);
       },async close(){clearInterval(timer);}};
-      Object.defineProperty(navigator,'serial',{value:{requestPort:async()=>fake}});
-    },{frames,targetStage});
+      const serial=Object.assign(new EventTarget(),{getPorts:async()=>[],requestPort:async()=>fake});
+      Object.defineProperty(navigator,'serial',{value:serial});
+    },{frames,targetStage,fast});
 
     await page.goto(pathToFileURL(html).href);
     await page.locator('#connect').click();
@@ -624,6 +655,17 @@ async function browser(frames,targetStage){
     const file=await download;
     const output=fs.readFileSync(await file.path(),'utf8');
     assert.match(file.suggestedFilename(),/^KEY3-权重循环-/);
+    if(fast){
+      const result=await page.evaluate(()=>({starts:window.logRequestsForTest,missing:window.logMissingForTest}));
+      assert.equal(result.starts[0],0);
+      assert(Number.isInteger(result.missing)&&result.starts.includes(result.missing));
+      const serial=await page.evaluate(()=>window.serialOptionsForTest);
+      assert.equal(serial.baudRate,256000);
+      assert.equal(serial.bufferSize,16384);
+      const expected=frames[0].packet.data.next_seq;
+      await page.waitForFunction(n=>window.logAcksForTest.includes(n),expected);
+      console.log('PASS: Edge requests UART5 windows, repairs a dropped middle packet, and ACKs after IndexedDB save');
+    }
     if(targetStage===202)assert.match(output,/"upper_observation":\{"status":"fault"/);
     else if(targetStage===203)assert.match(output,/"type":"CHASE_DRIVE"/);
     else if(targetStage===111)assert.match(output,/近距离丢目标且未入爪，后退 15 cm/);
@@ -632,7 +674,9 @@ async function browser(frames,targetStage){
     if(targetStage===108){
       assert.match(await page.locator('#task-reason').textContent(),/第 1 趟 · 已松爪 1 次.*KEY4/);
       await page.locator('#task-plan').waitFor({state:'visible'});
-      assert.match(await page.locator('#task-plan').textContent(),/下一路径点 \(165, 73\) cm/);
+      const lastPlan=rows.findLast(row=>row.type==='PLAN'&&row.next_kind&&row.stage===108);
+      assert(lastPlan);
+      assert((await page.locator('#task-plan').textContent()).includes(`下一路径点 (${lastPlan.next.x}, ${lastPlan.next.y}) cm`));
       assert.equal(await page.locator('#key3-plan-marker').count(),1);
       assert.equal(await page.locator('#key3-lower-diag').isVisible(),true);
       assert.match(await page.locator('#key3-lower-diag-text').textContent(),/绿块/);
@@ -653,7 +697,7 @@ async function browser(frames,targetStage){
     }else if(targetStage===112){
       assert.match(await page.locator('#task-state').textContent(),/张爪原地摆转/);
       assert.match(await page.locator('#task-reason').textContent(),/左 \d+ \/ 右 \d+，向右摆/);
-      assert.match(await page.locator('#task-decision').textContent(),/C 张爪摆转/);
+      assert.doesNotMatch(await page.locator('#task-decision').textContent(),/C 张爪摆转/);
     }else{
       assert.match(await page.locator('#task-state').textContent(),/后退 15 cm 恢复/);
     }
@@ -666,6 +710,7 @@ async function browser(frames,targetStage){
 if(process.argv.includes('--browser')){
   (async()=>{
     await browser(rawFrames,108);
+    await browser(rawFrames,108,true);
     await browser(fixtureFrames(fixtures,'SECOND'),210);
     await browser(fixtureFrames(fixtures,'PICKUP_RETRY'),111);
     await browser(fixtureFrames(fixtures,'SECOND'),204);

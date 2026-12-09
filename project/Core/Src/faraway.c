@@ -259,6 +259,7 @@ static volatile uint16_t tx_tail;
 static volatile uint16_t tx_length;
 static volatile bool opened;
 static volatile uint32_t tx_next_ms;
+static volatile bool tx_fast;
 static char line[FARAWAY_LINE_SIZE];
 static uint16_t line_length;
 static bool discard_line;
@@ -305,6 +306,9 @@ static bool sync_active, sync_started, sync_requested, sector_view;
 #define HUI_LOG_END_BYTES (HUI_LOG_HEADER + UINT8_MAX)
 #define HUI_CHUNK_HEADER 17U
 #define HUI_CHUNK_TARGET 365U
+#define HUI_WINDOW_FRAMES 8U
+#define HUI_CHUNK_MORE 0x80U
+#define U5_CAP_LOG_WINDOW 0x0400U
 #define HUI_QUIET_TIMEOUT_MS 3500U
 #define HUI_CHASE_SAMPLE_MS 500U
 /* Optional traffic during driving aims for 1500 B/s total, counting all packets.
@@ -328,8 +332,8 @@ static struct {
     uint32_t used, head, saved_seq, sent_seq, quiet_tick, chase_tick, meta_tick;
     int32_t moving_credit;
     uint16_t records;
-    uint8_t schema, chase_step;
-    bool active, sealed, meta_pending, read_pending, quiet, stream_client;
+    uint8_t schema, chase_step, window_left;
+    bool active, sealed, meta_pending, read_pending, quiet, stream_client, fast_client;
 } hui_log;
 
 typedef struct {
@@ -503,6 +507,8 @@ uint8_t hui_log_begin(uint32_t tick)
     hui_log.schema = HUI_SCHEMA_VERSION;
     hui_log.chase_step = 0;
     hui_log.sealed = hui_log.read_pending = hui_log.quiet = hui_log.stream_client = false;
+    hui_log.fast_client = false;
+    hui_log.window_left = 0U;
     hui_log.active = hui_log.meta_pending = true;
     return 1;
 }
@@ -616,7 +622,7 @@ static void faraway_tx_start(void)
     length = tx_head > tx_tail ? (uint16_t)(tx_head - tx_tail)
                               : (uint16_t)(FARAWAY_TX_SIZE - tx_tail);
     if ((int32_t)(HAL_GetTick() - tx_next_ms) < 0) return;
-    if (length > FARAWAY_TX_CHUNK) length = FARAWAY_TX_CHUNK;
+    if (!tx_fast && length > FARAWAY_TX_CHUNK) length = FARAWAY_TX_CHUNK;
     tx_length = length;
     if (HAL_UART_Transmit_IT(&huart5, &tx_buffer[tx_tail], length) != HAL_OK) {
         tx_length = 0U;
@@ -670,7 +676,8 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
         tx_completed_bytes += tx_length;
         tx_tail = (uint16_t)((tx_tail + tx_length) & FARAWAY_TX_MASK);
         tx_length = 0U;
-        tx_next_ms = HAL_GetTick() + FARAWAY_TX_GAP_MS;
+        tx_next_ms = HAL_GetTick() + (tx_fast ? 0U : FARAWAY_TX_GAP_MS);
+        if (tx_fast) faraway_tx_start();
     }
 }
 
@@ -704,6 +711,7 @@ bool faraway_init(void)
     tx_head = 0U;
     tx_tail = 0U;
     tx_length = 0U;
+    tx_fast = false;
     line_length = 0U;
     discard_line = false;
     command_seen = command_status = 0; command_id = 0;
@@ -1106,21 +1114,22 @@ static uint32_t hui_find_record(uint32_t seq)
 static bool send_hui_chunk(uint32_t now)
 {
     const bool stream=hui_streaming(now);
+    const bool window=hui_log.window_left!=0U;
     unsigned reserve = hui_log.quiet||stream ? 0U : background_reserve(now);
     /* COBS framing and CRC add at most 15 bytes to these <=365B payloads. */
     unsigned overhead = reserve + 15U;
-    int32_t available = (int32_t)tx_budget - (int32_t)overhead;
+    int32_t available = window ? (int32_t)U5_MAX_PAYLOAD : (int32_t)tx_budget - (int32_t)overhead;
     unsigned max_payload, count = 0;
     uint32_t offset, scan_next;
     uint8_t header[HUI_LOG_HEADER];
 
-    if (hui_log.active && !stream) {
+    if (!window && hui_log.active && !stream) {
         int32_t moving = hui_log.moving_credit / 1000 - 15;
         if (moving < available) available = moving;
     }
     if (available < (int32_t)HUI_CHUNK_HEADER) return false;
     max_payload = (unsigned)available;
-    if (max_payload > HUI_CHUNK_TARGET) max_payload = HUI_CHUNK_TARGET;
+    if (!window && max_payload > HUI_CHUNK_TARGET) max_payload = HUI_CHUNK_TARGET;
     offset = hui_find_record(hui_log.read_seq);
     payload.length = HUI_CHUNK_HEADER;
     while (offset < hui_log.used) {
@@ -1145,10 +1154,13 @@ static bool send_hui_chunk(uint32_t now)
     hui_write_u32(payload.bytes + 4U, hui_log.session);
     hui_write_u32(payload.bytes + 8U, hui_log.read_seq);
     hui_write_u32(payload.bytes + 12U, scan_next);
-    payload.bytes[16] = (uint8_t)count;
-    if (!send_payload(U5_KEY2_CHUNK, now, reserve, false)) return false;
+    const bool more=window && hui_log.window_left>1U && scan_next<hui_log.seq;
+    payload.bytes[16] = (uint8_t)(count | (more ? HUI_CHUNK_MORE : 0U));
+    if (!send_payload(U5_KEY2_CHUNK, now, reserve, window)) return false;
     if (scan_next>hui_log.sent_seq) hui_log.sent_seq=scan_next;
-    hui_log.read_pending = false;
+    hui_log.read_pending = more;
+    hui_log.window_left = more ? hui_log.window_left-1U : 0U;
+    if (more) hui_log.read_seq=scan_next;
     return true;
 }
 
@@ -1246,7 +1258,7 @@ static void send_info(uint32_t now)
     U5_U32(&payload, field_map.epoch);
     U5_PutPose(&payload, &origin);
     U5_PutPose(&payload, &extrinsic);
-    U5_U16(&payload, 0x03EFU); /* 0x200: pause live telemetry for sealed log reads. */
+    U5_U16(&payload, 0x03EFU | U5_CAP_LOG_WINDOW);
     U5_U32(&payload, boot_reset_flags);
     if (send_payload(U5_INFO, now, LIVE_RESERVE, false)) info_pending = false;
 }
@@ -1612,7 +1624,10 @@ void faraway_report(void)
         info_pending = true;
         sync_requested = !sector_view;
     }
-    if (tx_head != tx_tail || (int32_t)(now - tx_next_ms) < 0) return;
+    tx_fast=stream && hui_log.fast_client;
+    /* Keep at most one frame ahead of the active transfer so control ACKs stay prompt. */
+    if (tx_fast ? ((tx_head-tx_tail)&FARAWAY_TX_MASK)>=U5_MAX_WIRE :
+        tx_head!=tx_tail || (int32_t)(now-tx_next_ms)<0) return;
 
     payload.length = 0;
     if (ack_count) { (void)send_ack(); return; }
@@ -1621,6 +1636,10 @@ void faraway_report(void)
     else if (event_count) { (void)send_event(); return; }
     if (hui_log.quiet || stream) {
         if ((hui_log.meta_pending || (stream && now-hui_log.meta_tick>=500U)) && send_hui_meta(now)) return;
+        if (stream && info_pending) {
+            send_info(now);
+            if (!info_pending) return;
+        }
         if (hui_log.read_pending) (void)send_hui_chunk(now);
         return;
     }
@@ -1725,7 +1744,9 @@ static void history_command(char *command)
     history_id = id;
     history_pending = true;
 }
-static void hui_read_command(char *command, bool pause_telemetry, bool saved)
+enum { HUI_READ, HUI_READ_QUIET, HUI_SAVE_ACK, HUI_READ_WINDOW };
+
+static void hui_read_command(char *command, unsigned mode)
 {
     uint32_t boot, session, first;
     char *separator = strchr(command, ',');
@@ -1743,7 +1764,7 @@ static void hui_read_command(char *command, bool pause_telemetry, bool saved)
         hui_log.meta_pending = true;
         return;
     }
-    if (saved) {
+    if (mode==HUI_SAVE_ACK) {
         if (hui_log.schema==3U && first>hui_log.saved_seq && first<=hui_log.sent_seq) {
             uint8_t header[HUI_LOG_HEADER];
             while (hui_log.head<hui_log.used) {
@@ -1758,13 +1779,16 @@ static void hui_read_command(char *command, bool pause_telemetry, bool saved)
         }
         return;
     }
+    if (mode==HUI_READ_WINDOW && hui_log.schema!=3U) return;
     if (hui_log.schema==3U) {
         hui_log.quiet_tick=HAL_GetTick();
         hui_log.stream_client=true;
     }
     hui_log.read_seq = first;
     hui_log.read_pending = true;
-    if (pause_telemetry && first < hui_log.seq && hui_can_pause_telemetry()) {
+    hui_log.fast_client = mode==HUI_READ_WINDOW;
+    hui_log.window_left = hui_log.fast_client ? HUI_WINDOW_FRAMES : 0U;
+    if (mode==HUI_READ_QUIET && first < hui_log.seq && hui_can_pause_telemetry()) {
         hui_log.quiet = true;
         hui_log.quiet_tick = HAL_GetTick();
     }
@@ -1813,9 +1837,10 @@ static void faraway_command(char *command)
         hui_log.meta_pending = true;
         return;
     }
-    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U, false, false); return; }
-    if (!strncmp(command, "KREADQ,", 7U)) { hui_read_command(command + 7U, true, false); return; }
-    if (!strncmp(command, "KACK,", 5U)) { hui_read_command(command + 5U, false, true); return; }
+    if (!strncmp(command, "KREAD,", 6U)) { hui_read_command(command + 6U, HUI_READ); return; }
+    if (!strncmp(command, "KREADQ,", 7U)) { hui_read_command(command + 7U, HUI_READ_QUIET); return; }
+    if (!strncmp(command, "KREADW,", 7U)) { hui_read_command(command + 7U, HUI_READ_WINDOW); return; }
+    if (!strncmp(command, "KACK,", 5U)) { hui_read_command(command + 5U, HUI_SAVE_ACK); return; }
     if (!strcmp(command, "KRESUME")) { hui_log.quiet = false; return; }
     if (!strncmp(command,"HIST,",5)) { history_command(command); return; }
     if (strncmp(command,"C1,",3)) { command_error(U5_ERR_TASK_CONTROL); return; }

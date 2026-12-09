@@ -144,7 +144,14 @@ void vision_uart_tx_complete(UART_HandleTypeDef *h) { (void)h; }
 int HAL_UART_Receive_IT(UART_HandleTypeDef *h, uint8_t *p, uint16_t n)
 { (void)h; (void)p; (void)n; return HAL_OK; }
 int HAL_UART_Transmit_IT(UART_HandleTypeDef *h, uint8_t *p, uint16_t n)
-{ assert(h->Instance==UART5); assert(n<=64 && !pending); if(transfers)assert((uint32_t)(tick-last_complete)>=5); pending=p;pending_size=n;++transfers;return HAL_OK; }
+{
+    assert(h->Instance==UART5 && !pending);
+    assert(n<=(tx_fast?2U*U5_MAX_WIRE:FARAWAY_TX_CHUNK));
+    if (!tx_fast && transfers && tx_next_ms!=last_complete)
+        assert((uint32_t)(tick-last_complete)>=FARAWAY_TX_GAP_MS);
+    pending=p; pending_size=n; ++transfers;
+    return HAL_OK;
+}
 int HAL_UART_AbortReceive(UART_HandleTypeDef *h) { (void)h; return HAL_OK; }
 int HAL_UART_AbortTransmit(UART_HandleTypeDef *h) { (void)h; return HAL_OK; }
 static void drain(void) {
@@ -152,13 +159,16 @@ static void drain(void) {
     while(tx_head!=tx_tail || tx_length){
         assert(++guard<1000);
         if(pending){
+            const bool fast=tx_fast;
             assert(wire_size+pending_size<sizeof(wire));
             memcpy(wire+wire_size,pending,pending_size);wire_size+=pending_size;wire[wire_size]=0;
-            tick+=(pending_size*10U+114U)/115U;
+            tick+=fast?(pending_size*10U+255U)/256U:(pending_size*10U+114U)/115U;
             pending=NULL;last_complete=tick;HAL_UART_TxCpltCallback(&huart5);
-            assert(!pending); /* callback must leave a quiet gap */
-            tick+=4;faraway_process();assert(!pending);
-            tick+=1;
+            if(!fast){
+                assert(!pending);
+                tick+=4;faraway_process();assert(!pending);
+                tick+=1;
+            }
         } else tick+=5;
         faraway_process();
     }
