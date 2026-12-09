@@ -15,6 +15,7 @@ typedef enum {
 } HuiKuStage;
 
 #define HUI_KU_TASK_STEP HUI_INIT
+#define HUI_KEY3_RETURN_SPEED_CM_S 75.0f
 
 /* blocked is HUI_START_OK, HUI_START_BUSY, or HUI_START_KEY4_HELD. */
 uint8_t hui_ku_start(uint8_t source, uint8_t blocked);

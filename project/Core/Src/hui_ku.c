@@ -580,7 +580,8 @@ static Plan next_plan(uint32_t now, uint8_t hazard)
     if (in_tolerance) return p;
 
     /* Position controls translation independently of where the camera points. */
-    gain = fminf(HUI_APPROACH_KP, TASK_DEFAULT_SPEED_CM_S / hypotf(dx, dy));
+    gain = fminf(HUI_APPROACH_KP, (run.embedded ? HUI_KEY3_RETURN_SPEED_CM_S :
+                                  TASK_DEFAULT_SPEED_CM_S) / hypotf(dx, dy));
     c = cosf(yaw);
     s = sinf(yaw);
     p.action = use_camera ? ACTION_CAMERA : ACTION_PREDICTED;

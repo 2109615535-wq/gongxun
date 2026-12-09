@@ -121,7 +121,7 @@ const VisionXY = (() => {
   taskNames[80]='KEY2 · 物资区进场对正';
   const firstStages={100:'首送初始化',101:'选一绿',102:'接近旧方位',103:'实时追绿',
     104:'核对单绿',105:'放弃旧方位',106:'接近物资区库前点',107:'开爪推进',108:'直退 15 cm',109:'向场内移动并掉头',110:'空载搜索',
-    111:'后退 15 cm 恢复',112:'张爪原地摆转',
+    111:'后退 15 cm 恢复',112:'张爪原地摆转',114:'堵路解围',
     201:'按权重选物',202:'按方位接近',203:'实时追物',204:'核验夹持',205:'放弃或重选',
     206:'接近目标库前点',207:'开爪推进',208:'直退 15 cm',209:'向场内移动并掉头',210:'空载扫描'};
   const firstPreviousStages={...firstStages,106:'回物资区对正',107:'送入并释放',108:'直退 35 cm',109:'掉头',
@@ -168,7 +168,11 @@ const VisionXY = (() => {
      145:'近距丢黑，以 50 cm/s 向前补行 8 cm',
      146:'退车停稳，夹持复验未通过',
      147:'改收爪口内的合规物块',148:'进入库前点 4 cm 范围，开爪保持航向推进',
-     149:'抬头超过俯仰门限，车位按前进 30 cm 记账，开始直退',150:'直退满 15 cm，向场内移动并掉头'});
+     149:'抬头超过俯仰门限，车位按前进 30 cm 记账，开始直退',150:'直退满 15 cm，向场内移动并掉头',
+     151:'直走和绕行受阻，开爪驶向挡块',152:'原地转一圈拨开物块',
+     153:'转满一圈，等待新上视重选',154:'解围动作未完成，保护停车',
+     155:'近距丢目标，直行最多 35 cm 并查看下视',156:'爪内载荷不合规，直退 15 cm 后重选',
+     157:'直行 35 cm 未接到合规物块，重新选物'});
   const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
@@ -419,8 +423,7 @@ const VisionXY = (() => {
   function readKey2Record(kind,r){
     if(kind===29){
       const stage=r.u32(),imu_frame=r.u32(),pitch_deg=r.f32(),insert_cm=r.f32(),yaw_error_deg=r.f32();
-      // Older firmware exported a positive pitch at the transition.
-      requireWire((stage===107||stage===207)&&(pitch_deg< -5||pitch_deg>4),'KEY3 推进俯仰记录格式错误');
+      requireWire(stage===107||stage===207,'KEY3 推进俯仰记录格式错误');
       return {type:'INSERT_PITCH',stage,imu_frame,pitch_deg,insert_cm,yaw_error_deg};
     }
     if(kind===28){
@@ -536,7 +539,9 @@ const VisionXY = (() => {
         data.old_expected=data.old_p*(data.old_value+.6*mateScores[data.old_mate])*data.old_q;
         data.new_expected=data.new_p*(data.new_value+.6*mateScores[data.new_mate])*data.q;
       }
-      requireWire(data.trip>=2&&data.stage>=201&&data.stage<=210&&data.new_kind>=1&&data.new_kind<=3,'KEY3 选物记录格式错误');
+      // A failed pickup advance can send trip 1 to weighted selection (201).
+      const weightedStage=data.stage>=201&&data.stage<=210&&(data.trip>=2||data.stage===201);
+      requireWire(weightedStage&&data.new_kind>=1&&data.new_kind<=3,'KEY3 选物记录格式错误');
       return data;
     }
     if(kind===13){
