@@ -172,9 +172,11 @@ const VisionXY = (() => {
      151:'直走和绕行受阻，开爪驶向挡块',152:'原地转一圈拨开物块',
      153:'转满一圈，等待新上视重选',154:'解围动作未完成，保护停车',
      155:'近距丢目标，直行最多 35 cm 并查看下视',156:'爪内载荷不合规，直退 15 cm 后重选',
-     157:'直行 35 cm 未接到合规物块，重新选物'});
+     157:'直行 35 cm 未接到合规物块，重新选物',158:'下摄确认蓝块入爪，停车等爪张开'});
   const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
+  const blockOptionSlots=decision=>decision.option===2||decision.seconds[2]||decision.rejection_masks?.[2]
+    ?[0,1,2,3]:[0,1,3];
   const blockRejectReasons=['类别不计分','场内可取来源未确认','去程无路','回库无路','余时不足',
     '绕行段被挡','接近挡路块无路','上摄未就绪','该方向已试过','无其他合格候选',
     '场界净空不足','经过库区','蓝块位置不明','蓝块挡路','物块挡路'];
@@ -1488,7 +1490,7 @@ const VisionXY = (() => {
       ...summary,timeline:details.timeline,odometry:details.odometry,corrected:details.corrected,fixes:details.fixes}]
       .map(row=>JSON.stringify(row)).join('\n')+'\n';
   }
-  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons,key3UpperObservation,recordedFieldAt};
+  return {taskNames,taskName,taskReasons,firstReasons,TaskHistory,EventHistory,parseSteer,ErrorSampling,sampleSummary,errorStats,wrapAngle,MapMemory,MapTransfer,parseMemory,imuStatus,command,ack,fieldClick,parse,derive,point,Lines,kinds,crc16,PositionHistory,ageExpired,deriveLower,FieldHistory,targetStyle,targetLabel,targetKey,binaryFormat,packetNames,decodeBinary,BinaryStream,PacketClock,Key2Runs,key2Details,key2Jsonl,key2Stages,key2Reasons,key3UpperObservation,recordedFieldAt,blockOptionSlots};
 })();
 if(typeof module!=='undefined')module.exports=VisionXY;
 if(typeof document!=='undefined') {
@@ -1646,8 +1648,11 @@ if(typeof document!=='undefined') {
     if(scene.target){const t=scene.target;lines.push((t.locked?'已锁定 ':'目标 ')+(VisionXY.kinds[t.target_kind]??'—')+
       (t.track_id?' #'+t.track_id:'')+' @ '+t.x.toFixed(1)+','+t.y.toFixed(1)+' cm');}
     if(s?.block_kind)lines.push('判挡 '+VisionXY.kinds[s.block_kind]+' · 车体右/前 '+s.block_right.toFixed(1)+' / '+s.block_forward.toFixed(1)+' cm');
-    if(scene.decision?.type==='BLOCK_OPTIONS')lines.push('最近避让决策 '+(scene.decision.option_name??'')+
-      ' · A/B/C/D 分/秒 '+scene.decision.weights.map(x=>x.toFixed(2)).join(' / '));
+    if(scene.decision?.type==='BLOCK_OPTIONS'){
+      const decision=scene.decision;
+      const scores=VisionXY.blockOptionSlots(decision).map(i=>'ABCD'[i]+' '+decision.weights[i].toFixed(2));
+      lines.push('最近避让决策 '+(decision.option_name??'')+' · '+scores.join(' / ')+' 分/秒');
+    }
     else if(scene.decision)lines.push('最近选物分/秒 '+scene.decision.old_weight.toFixed(2)+' → '+scene.decision.new_weight.toFixed(2));
     if(scene.pickup){
       const p=scene.pickup;
@@ -2705,7 +2710,8 @@ if(typeof document!=='undefined') {
     set('task-reason',m?currentReason:'旧固件或无新鲜遥测；请勿据此判断车辆已停止。');
     $('task-decision').hidden=!decision;
     if(decision?.type==='BLOCK_OPTIONS'){
-      const scores=decision.weights.map((w,i)=>{
+      const scores=VisionXY.blockOptionSlots(decision).map(i=>{
+        const w=decision.weights[i];
         const why=decision.rejection_reasons?.[i]?.join('、');
         const fallback=i===3 && decision.option===3 && !decision.seconds[i];
         return 'ABCD'[i]+' '+(decision.seconds[i]?w.toFixed(2)+' 分/秒':fallback?'0 分':'—')+
@@ -2738,7 +2744,7 @@ if(typeof document!=='undefined') {
     const released=firstState?.record_version>=3&&firstState.stage===m?.step&&firstState.release_state===1;
     const blackGripReview=key3GripPending&&firstState?.target_kind===2;
     const blackReturn=first&&m.held_kind===2&&[206,207].includes(m.step);
-    set('task-counts',released?'':blackReturn?'黑块回库 · 跳过下视验载':
+    set('task-counts',released?'':blackReturn?'黑块回库 · 下视检查蓝块入爪':
       blackGripReview?'黑块复看原位置 · 下视检查蓝和橙':
       first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':
       m?'最近 3 帧 · 爪内 '+m.inside+' 帧 · 空爪 '+m.outside+' 帧':'等待任务遥测');
