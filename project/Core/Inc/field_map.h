@@ -48,7 +48,7 @@ typedef struct {
     uint8_t track_count;
 } FieldMap;
 /* Material positions for route planning. Indices have no identity across frames. */
-#define MATERIAL_SECTOR_MIN_CM 11.0f
+#define MATERIAL_SECTOR_MIN_CM 10.0f
 #define MATERIAL_SECTOR_MAX_CM 150.0f
 #define MATERIAL_SECTOR_HALF_DEG 40.0f
 typedef struct {
@@ -68,6 +68,7 @@ extern FieldMap field_map;
 extern FieldTrack field_tracks[FIELD_TRACK_CAPACITY]; /* Whole-round RAM map. */
 /* Upper-camera ground coordinates to wheel-centred body coordinates, in cm. */
 void field_map_camera_to_body(float right, float forward, float *body_x, float *body_y);
+uint8_t field_map_material_in_range(const VisionObject *object);
 void field_map_reset(uint32_t now);
 void field_map_correct_pose(float x, float y, float yaw); /* Apply a surveyed field pose, cm/rad. */
 /* Continuous position-only correction: retains odometry samples and tracks. */

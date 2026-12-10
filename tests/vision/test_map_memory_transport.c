@@ -644,7 +644,7 @@ int main(void)
         advance_uart(10);
         for(offset=0;wire_next(wire,wire_size,&offset,&info);) {
             if(info.type!=WIRE_STATS || info.length==47) continue;
-            assert(info.length==70 && info.payload[47]==40 && info.payload[48]==11 && info.payload[49]==150);
+            assert(info.length==70 && info.payload[47]==40 && info.payload[48]==10 && info.payload[49]==150);
             assert(info.payload[62]==1 && info.payload[63]==1 && info.payload[65]==VISION_GREEN);
             wire_vector("sector-stats",wire+offset-info.encoded_size,info.encoded_size);
             return 0;

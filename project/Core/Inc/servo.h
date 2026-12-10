@@ -7,8 +7,8 @@
 #define SERVO_PULSE_MAX  2500U
 #define SERVO_OFFSET     0.0f
 #define SERVO_UPDATE_PERIOD_MS 20U
-#define SERVO_GREEN_ORANGE_GRIP_DEG 113
-#define SERVO_BLACK_GRIP_DEG 145
+#define SERVO_GREEN_ORANGE_GRIP_DEG 135
+#define SERVO_BLACK_GRIP_DEG 155
 
 /* Set to 1 for the gripper bench-test firmware. */
 #ifndef SERVO_KEY_TEST

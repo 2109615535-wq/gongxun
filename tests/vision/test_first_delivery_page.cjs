@@ -53,13 +53,13 @@ assert(!rows.some(row=>row.type==='DELIVERY'));
 function expectGripWait(steps,trip,gripStage,returnStage){
   const closed=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===47);
   const black=closed?.target_kind===2;
-  const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===(black?140:134));
+  const backing=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===gripStage&&r.reason===134);
   const returning=steps.find(r=>r.trip===trip&&r.from===gripStage&&r.stage===returnStage);
   const proof=steps.find(r=>r.type==='LOWER_DIAG'&&r.tick===returning?.tick&&r.stage===gripStage);
   assert(closed&&backing&&proof&&returning&&closed.cargo===0&&returning.cargo>0);
   assert.equal(backing.relative_ms-closed.relative_ms,300);
   assert(returning.tick>backing.tick);
-  assert(Math.hypot(returning.x-backing.x,returning.y-backing.y)<(black?15:5));
+  assert(Math.hypot(returning.x-backing.x,returning.y-backing.y)<5);
   if(black){
     const advance=steps.find(r=>r.first_delivery&&r.trip===trip&&r.stage===203&&r.reason===155);
     assert.equal(returning.cargo,2);
@@ -210,13 +210,24 @@ for(const label of ['SWING_TIE','SWING_RIGHT']){
   assert(proof?.frames.some(f=>f.objects.some(o=>o.kind===4&&o.in_roi)));
   assert(!events.some(e=>e.type==='BLOCK_OPTIONS'||e.type==='MOUTH_REVERSE'));
   const phases=events.filter(e=>e.type==='SWING');
-  assert.deepEqual(phases.map(e=>e.reason),[116,117,124]);
+  assert.deepEqual(phases.map(e=>e.reason),[116,117,124,172,173]);
   assert(phases.every(e=>e.stage===112&&e.block_kind===4&&e.direction===(right?'右':'左')));
   assert.equal(phases[0].left_count>phases[0].right_count,right);
   assert(Math.abs(phases[1].relative_deg-(right?135:-135))<=2);
   assert(Math.abs(phases[2].relative_deg)<=2);
-  assert(events.some(e=>e.first_delivery&&e.from===112&&e.stage===201));
+  assert.equal(phases[4].relative_ms-phases[3].relative_ms,1000);
+  assert(Math.abs(phases[4].relative_deg-(right?135:-128))<=2);
+  assert(events.some(e=>e.first_delivery&&e.from===112&&
+    e.stage===(right?202:201)&&e.reason===(right?174:175)));
   if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),output,'utf8');
+}
+for(const [label,kind] of [['SWING_NEW_GREEN',1],['SWING_NEW_ORANGE',3]]){
+  const rows=taggedRun(fixtures,label).trimEnd().split('\n').map(JSON.parse);
+  const choice=rows.find(row=>row.from===112&&row.stage===202&&row.reason===176);
+  assert.equal(choice?.target_kind,kind);
+  assert.equal(choice.reason_name,'摆转回正后按当前画面重新选物');
+  assert(rows.some(row=>row.type==='DECISION'&&row.reason===176&&row.new_kind===kind));
+  assert(!rows.some(row=>row.type==='SWING'&&row.reason===172));
 }
 console.log('PASS: ABD route decisions and direct blue-in-claw swing decode through the desktop JSONL exporter');
 {
@@ -253,8 +264,8 @@ console.log('PASS: ABD route decisions and direct blue-in-claw swing decode thro
   for(const label of ['TARGET_FRAME_GREEN','TARGET_FRAME_ORANGE']){
     const samples=taggedRun(fixtures,label);
     const options=samples.trimEnd().split('\n').map(JSON.parse).filter(r=>r.type==='BLOCK_OPTIONS');
-    assert.equal(options.length,1,label); // Only the extra physical neighbour calls the comparison.
-    assert.equal(options[0].block_kind,options[0].target_kind,label);
+    assert.equal(options.length,1,label); // The same-kind neighbour does not trigger the comparison.
+    assert.notEqual(options[0].block_kind,options[0].target_kind,label);
     if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),samples,'utf8');
   }
   if(process.env.KEY3_PRE_FRAME_WIRE){
@@ -293,15 +304,11 @@ console.log('PASS: orange ROI ambiguity and closed reverse decode; a viable crow
   console.log('PASS: KEY3 203 recheck timeout and 201 reselection export to JSONL');
 }
 {
-  const rows=taggedRun(fixtures,'ROUTE_DEFER_LOOP').trimEnd().split('\n').map(JSON.parse);
-  const searching=rows.find(r=>r.first_delivery&&r.stage===210&&r.reason===121);
-  const reopened=rows.find(r=>r.first_delivery&&r.from===210&&r.stage===202&&r.reason===1);
-  assert(searching&&reopened&&reopened.tick>searching.tick);
-  assert(Math.hypot(reopened.x-searching.x,reopened.y-searching.y)>=5);
-  assert(rows.some(r=>r.reason===6&&(r.type==='DECISION'||r.first_delivery&&r.stage===205)));
-  assert(!rows.some(r=>r.type==='DECISION'&&r.tick>searching.tick&&r.tick<reopened.tick));
-  assert(rows.some(r=>r.type==='PLAN'&&r.stage===210&&r.next_kind===2));
-  console.log('PASS: blocked green/orange replay exports observation travel before trying targets again');
+  const rows=taggedRun(fixtures,'MAP_TARGET_APPROACH').trimEnd().split('\n').map(JSON.parse);
+  assert(rows.some(r=>r.first_delivery&&r.stage===202&&r.reason===1&&r.target_kind===3));
+  assert(!rows.some(r=>r.first_delivery&&(r.stage===205||r.stage===210)));
+  assert(!rows.some(r=>r.type==='BLOCK_OPTIONS'));
+  console.log('PASS: map-target replay exports a continued orange approach without route abandonment');
 }
 if(process.argv[3])fs.writeFileSync(process.argv[3],jsonl,'utf8');
 console.log('PASS: KEY3 binary -> version-4 JSONL, pitch trigger and 15 cm plan, KEY4 interrupts reversing');
@@ -334,7 +341,7 @@ console.log('PASS: KEY3 binary -> version-4 JSONL, pitch trigger and 15 cm plan,
   console.log('PASS: KEY3 pile approach, full spin and return to pursuit decode from firmware');
 }
 
-for(const [label,stage,reason] of [['ADVANCE_CARGO',204,47],['ADVANCE_WRONG',201,156],['ADVANCE_EMPTY',201,157]]){
+for(const [label,stage,reason] of [['ADVANCE_CARGO',204,47],['ADVANCE_UNLOCKED',204,47],['ADVANCE_WRONG',201,156],['ADVANCE_EMPTY',201,157]]){
   const rows=taggedRun(fixtures,label).trimEnd().split('\n').map(JSON.parse);
   assert(rows.some(r=>r.first_delivery&&r.reason===155));
   assert(rows.some(r=>r.first_delivery&&r.stage===stage&&r.reason===reason));
@@ -385,7 +392,7 @@ function taggedRun(input,label){
   const dump=taggedRun(fixtures,'LEGAL_MIXED_CARGO');
   const steps=dump.trimEnd().split('\n').map(JSON.parse);
   expectGripWait(steps,2,204,206);
-  const proof=steps.find(r=>r.type==='LOWER_DIAG'&&r.trip===2&&r.stage===204&&r.reason===140);
+  const proof=steps.find(r=>r.type==='LOWER_DIAG'&&r.trip===2&&r.stage===204&&r.reason===134);
   assert(proof?.frames.some(f=>f.vote===1&&f.objects.filter(o=>o.in_roi).map(o=>o.kind).join(',')==='1,2'));
   const release=steps.find(r=>r.from===207&&r.stage===208&&r.trip===2);
   assert(release&&release.target_kind===2&&release.zone_kind===(release.team===1?8:6)&&release.released_count===2);
@@ -413,12 +420,12 @@ for(const label of ['CLEAR_SWING_EMPTY','CLEAR_SWING_REVERSE','CLEAR_SWING_TIMEO
     assert(steps.at(-2).stage===112 && steps.at(-2).reason===22);
   }else if(reversed){
     assert.match(legs.at(-1).reason_name,/摆转后爪内载荷不合规/);
-    assert(steps.some(r=>r.from===111&&r.stage===203&&r.reason===68));
+    assert(steps.some(r=>r.from===112&&r.stage===202&&r.reason===174));
   }else{
     assert(steps.some(r=>r.stage===112&&r.first_delivery&&r.reason===123));
     const clear=steps.find(r=>r.type==='LOWER_DIAG'&&r.stage===112&&r.reason===126);
     assert(clear?.latest.status==='empty'&&clear.tick>swings[2].tick);
-    assert(steps.some(r=>r.from===112&&r.stage===203&&r.tick===clear.tick));
+    assert(steps.some(r=>r.from===112&&r.stage===202&&r.reason===174&&r.tick===clear.tick));
   }
   if(process.env.KEY3_CLEAR_SWING_EXPORT)fs.writeFileSync(process.env.KEY3_CLEAR_SWING_EXPORT+'-'+label+'.jsonl',dump,'utf8');
   console.log('PASS: KEY3 '+label+' exports the clearance swing and its resulting recovery');
@@ -426,7 +433,7 @@ for(const label of ['CLEAR_SWING_EMPTY','CLEAR_SWING_REVERSE','CLEAR_SWING_TIMEO
 {
   const rows=taggedRun(fixtures,'SWING_RECEIVE_BLACK').trimEnd().split('\n').map(JSON.parse);
   assert(rows.some(r=>r.first_delivery&&r.from===112&&r.stage===204&&r.reason===147&&r.target_kind===2));
-  assert(rows.some(r=>r.first_delivery&&r.from===204&&r.stage===206&&r.reason===4&&r.target_kind===2));
+  assert(rows.some(r=>r.first_delivery&&r.from===204&&r.stage===206&&r.reason===178&&r.target_kind===2));
   console.log('PASS: KEY3 post-swing black cargo exports direct grip verification and material-bay return');
 }
 {
@@ -551,14 +558,15 @@ for(const label of ['REVERSE_REPLAY_BLUE','REVERSE_REPLAY_GREEN']){
   }
   console.log('PASS: KEY3 '+label+' starts the reverse at 18.561 s, exports the plan and completes 15 cm');
 }
-for(const label of ['RECOVER_FOUND','RECOVER_EMPTY']){
+for(const label of ['RECOVER_FOUND','RECOVER_EMPTY','BLACK_RECOVER_FOUND','BLACK_RECOVER_EMPTY']){
   const dump=taggedRun(fixtures,label);
   const steps=dump.trimEnd().split('\n').map(JSON.parse);
-  const found=label==='RECOVER_FOUND',stage=206;
-  assert(steps.some(r=>r.from===stage&&r.stage===111&&r.reason===41&&r.cargo));
-  assert(steps.some(r=>r.stage===111&&r.reason===42&&r.cargo));
+  const found=label.endsWith('_FOUND'),stage=206;
+  const cargo=label.startsWith('BLACK_')?2:found?1:3;
+  assert(steps.some(r=>r.from===stage&&r.stage===111&&r.reason===41&&r.cargo===cargo));
+  assert(steps.some(r=>r.stage===111&&r.reason===42&&r.cargo===cargo));
   assert(steps.some(r=>r.from===111&&r.stage===(found?206:203)&&r.reason===(found?43:44)&&
-    r.cargo===(found?1:0)));
+    r.cargo===(found?cargo:0)));
   if(process.argv[3])fs.writeFileSync(process.argv[3].replace(/\.jsonl$/,'-'+label+'.jsonl'),dump,'utf8');
   console.log('PASS: KEY3 '+label+' logs reverse, new-frame recheck, and outcome');
 }
@@ -630,7 +638,7 @@ async function browser(frames,targetStage,fast=false,emptyFirstWindows=0){
       }
       function live(){
         tick+=100;
-        emit(1,[state,0,0,0,...u16(state===204?130:50),7,...u32(1650),...u32(680),...u32(18000),...u32(4),...u16(18000)]);
+        emit(1,[state,0,0,0,...u16(state===204?155:50),7,...u32(1650),...u32(680),...u32(18000),...u32(4),...u16(18000)]);
       }
       let resetFlags=0x06000000;
       function info(){
@@ -737,7 +745,7 @@ async function browser(frames,targetStage,fast=false,emptyFirstWindows=0){
       assert.match(await page.locator('#task-reason').textContent(),/第 4 趟 · 已松爪 3 次.*本趟超时/);
     }else if(targetStage===204){
       assert.match(await page.locator('#held-object').textContent(),/已发夹紧指令，等待闭合/);
-      assert.match(await page.locator('#grip-angle').textContent(),/130°/);
+      assert.match(await page.locator('#grip-angle').textContent(),/155°/);
     }else if(targetStage===112){
       assert.match(await page.locator('#task-state').textContent(),/张爪原地摆转/);
       assert.match(await page.locator('#task-reason').textContent(),/左 \d+ \/ 右 \d+，向右摆/);

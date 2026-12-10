@@ -172,7 +172,7 @@ const VisionXY = (() => {
      149:'抬头超过俯仰门限，车位按前进 30 cm 记账，开始直退',150:'直退满 15 cm，向场内移动并掉头',
      151:'直走和绕行受阻，开爪驶向挡块',152:'原地转一圈拨开物块',
      153:'转满一圈，等待新上视重选',154:'解围动作未完成，保护停车',
-     155:'近距丢目标，直行最多 35 cm 并查看下视',156:'爪内载荷不合规，直退 15 cm 后重选',
+     155:'追物丢失目标，直行最多 35 cm 并查看下视',156:'爪内载荷不合规，直退 15 cm 后重选',
      157:'直行 35 cm 未接到合规物块，重新选物',158:'下摄确认蓝块入爪，停车等爪张开',
      159:'摆转后爪内载荷不合规，张爪后退 15 cm',160:'摆转后退复验仍有不合规物块，保护停车',
      161:'推进满 2.5 秒，车位按前进 30 cm 记账，开始直退 15 cm',
@@ -180,7 +180,11 @@ const VisionXY = (() => {
      164:'IMU 确认转满 360°，开始直退 20 cm',165:'已直退 20 cm，开始首送初始化',
      166:'开局动作超时或场地净空不足，保护停车',
      167:'开局场地净空不足，保护停车',168:'到位复看未找到原目标，暂缓后重选',
-     169:'连续两帧确认物块堆，锁定堆心驶入',170:'到达物块堆中心，原地以 180°/s 旋转'});
+     169:'连续两帧确认物块堆，锁定堆心驶入',170:'到达物块堆中心，原地以 180°/s 旋转',
+     171:'摆转验空后复看原目标',172:'沿摆转方向转 135° 补找原目标',
+     173:'补转结束，用新上摄帧找原目标',174:'找回原目标，按新位置接近',175:'补找未成功，暂缓旧目标并重选',
+     176:'摆转回正后按当前画面重新选物',177:'推进时视觉修位偏差过大，停推闭爪复验',
+     178:'黑块验夹通过，保持闭爪低速前进 10 cm'});
   const pickupEvents=['选定接取计划','伙伴变化','实收确认','实绕后入口仍堵','入口恢复可用','避让选项'];
   const blockOptions=['A 改送挡路块','B 绕行','C 张爪摆转','D 换目标','无可行路线'];
   const blockOptionSlots=decision=>decision.option===2||decision.seconds[2]||decision.rejection_masks?.[2]
@@ -530,7 +534,7 @@ const VisionXY = (() => {
     if(kind===20){
       const data={type:'SWING',stage:112,entry_deg:r.f32(),relative_deg:r.f32(),trip:r.u16(),
         reason:r.u8(),left_count:r.u8(),right_count:r.u8(),block_kind:r.u8(),target_kind:r.u8()};
-      requireWire(r.u8()===0 && ((data.reason>=116 && data.reason<=118)||[120,124].includes(data.reason)),
+      requireWire(r.u8()===0 && ((data.reason>=116 && data.reason<=118)||[120,124,172,173].includes(data.reason)),
         '112 摆转记录格式错误');
       return {...data,direction:data.left_count<=data.right_count?'左':'右',phase:firstReasons[data.reason]};
     }
@@ -2667,7 +2671,7 @@ if(typeof document!=='undefined') {
     set('lower-state',state,d.fresh?'good':'warn');
     set('lower-frame',l?l.frame+' / '+(d.age===null?'未知':Math.ceil(d.age)+' ms'):'—');
     set('lower-count',d.fresh?d.rows.length+' 个目标 / '+d.roi+' 个 in_roi=1':'—');
-    const grip=recent&&[50,100,113,120,130,135,140,145].includes(p.grip)?p.grip:null;
+    const grip=recent&&[50,100,113,120,125,130,135,140,145,155].includes(p.grip)?p.grip:null;
     set('grip-angle',grip===null?'—':grip+'° · '+(grip===50?'松开指令':'闭合指令'),grip>50?'warn':'');
     const key=JSON.stringify([d.rows,state]);if(key===lastLowerList)return;lastLowerList=key;
     const list=$('lower-targets');list.replaceChildren();
@@ -2781,17 +2785,16 @@ if(typeof document!=='undefined') {
     }
     const gripPending=m&&m.held_kind===0&&p.grip>50&&(m.step===40||m.step===60);
     const key3GripPending=first&&m.held_kind===0&&(m.step===104||m.step===204)&&
-      ([113,120,130,135,145].includes(p.grip)||(m.step===204&&p.grip===140));
+      ([113,120,125,130,135,145,155].includes(p.grip)||(m.step===204&&p.grip===140));
     const gripReason=firstState?.stage===m?.step?firstState?.reason:null;
-    const key3GripMessage=[62,134,135,140,141,142].includes(gripReason)
+    const key3GripMessage=[62,128,129,134,135,140,141,142,177].includes(gripReason)
       ?'夹持记录：'+VisionXY.firstReasons[gripReason]
-      :[135,140].includes(p?.grip)?'夹持记录：'+p.grip+'°，等待橙块复验':'夹持记录：已发夹紧指令，等待闭合';
+      :gripReason!==null&&firstState?.target_kind===3&&p?.grip===140?'夹持记录：'+p.grip+'°，等待橙块复验':'夹持记录：已发夹紧指令，等待闭合';
     const released=firstState?.record_version>=3&&firstState.stage===m?.step&&firstState.release_state===1;
     const blackGripReview=key3GripPending&&firstState?.target_kind===2;
-    const blackReturn=first&&m.held_kind===2&&[206,207].includes(m.step);
-    set('task-counts',released?'':blackReturn?'黑块回库 · 下视检查蓝块入爪':
-      blackGripReview?'黑块复看原位置 · 下视检查蓝和橙':
-      first?'下视最近 3 帧 · 符合目标 '+m.inside+' 帧 · 空口 '+m.outside+' 帧':
+    set('task-counts',released?'':
+      blackGripReview?'黑块闭爪复验 · 下视核对载荷':
+      first?'下视最近 3 帧 · '+(key3GripPending?'载荷合规 ':'符合目标 ')+m.inside+' 帧 · 空口 '+m.outside+' 帧':
       m?'最近 3 帧 · 爪内 '+m.inside+' 帧 · 空爪 '+m.outside+' 帧':'等待任务遥测');
     set('held-object',released?'夹持记录：主控已发松爪指令':key3GripPending?key3GripMessage:m?(m.held_kind===null?'夹持记录：旧固件未提供':gripPending?'夹持记录：已闭爪，等待倒退验收':m.held_kind===0?'夹持记录：空爪':'已持有：'+(VisionXY.kinds[m.held_kind]||'未知类别')+' · 保持夹持'):'夹持记录：遥测未更新，当前状态未知',m&&m.held_kind>0?'good':(key3GripPending||gripPending)?'warn':'');
     for(let n=1;n<=4;n++)$('remote-key'+n).disabled=n===4?!(live&&port&&!closing):!controlReady()||!!sampling.active||(n===3&&!(binaryInfo?.capabilities&0x100));

@@ -259,8 +259,8 @@ static void sector_tests(void)
 {
     const float a=40.0f*DEG_RAD;
     unsigned side;
-    assert(in_material_sector(0,11) && in_material_sector(0,150));
-    assert(!in_material_sector(0,10.9f) && !in_material_sector(0,150.1f));
+    assert(in_material_sector(0,10) && in_material_sector(0,150));
+    assert(!in_material_sector(0,9.9f) && !in_material_sector(0,150.1f));
     for (side=0; side<2; ++side) {
         float sign=side?1.0f:-1.0f;
         assert(in_material_sector(sign*150*sinf(a),150*cosf(a)));
@@ -301,7 +301,7 @@ static void sector_tests(void)
     observation_xy(220,0,500);o.count=0;o.status=VISION_OBS_EMPTY;
     field_map_update(&o,220);assert(field_material_map.count==1);
     field_map_record(230,0,0,0);field_map_update(&o,230);assert(field_material_map.count==0);
-    puts("PASS: 40-degree/11..150 cm sector, immediate overwrite, camera offset, exposure pose, valid empty, gap and stale protection");
+    puts("PASS: 40-degree/10..150 cm sector, immediate overwrite, camera offset, exposure pose, valid empty, gap and stale protection");
 }
 
 static void near_object_tests(void)
@@ -312,18 +312,19 @@ static void near_object_tests(void)
     field_map_reset(1000);
     tick=1100;
     field_map_record(tick,0,0,0);
-    observation_xy(tick,0,120);
+    observation_xy(tick,0,99);
     o.count=6;
     for (i=0; i<4; ++i) {
         o.objects[i]=o.objects[0];
         o.objects[i].kind=(VisionKind)(VISION_GREEN+i);
     }
     o.objects[2].distance_mm=-1;
-    o.objects[2].x_mm=72;
-    o.objects[2].y_mm=96; /* XY-only radial distance is exactly 120 mm. */
-    o.objects[3].distance_mm=119;
+    o.objects[2].x_mm=59;
+    o.objects[2].y_mm=80; /* XY-only radial distance is below 100 mm. */
+    o.objects[3].position_present=0;
+    o.objects[3].distance_mm=99;
     o.objects[4]=o.objects[0];
-    o.objects[4].distance_mm=o.objects[4].y_mm=121;
+    o.objects[4].distance_mm=o.objects[4].y_mm=100;
     o.objects[5]=o.objects[0];
     o.objects[5].kind=VISION_BLUE_MATERIAL_ZONE;
     vision.upper=o;
@@ -337,30 +338,30 @@ static void near_object_tests(void)
     for (i=0; i<FIELD_CONFIRM_FRAMES; ++i) {
         tick=1200+i*10;
         field_map_record(tick,0,0,0);
-        observation_xy(tick,0,121);
+        observation_xy(tick,0,101);
         field_map_update(&o,tick);
     }
     assert(field_map.track_count==1 && track->id==1 && track->observations==1);
     ++tick;
     field_map_record(tick,0,0,0);
-    observation_xy(tick,0,120);
+    observation_xy(tick,0,99);
     field_map_update(&o,tick);
     assert(!field_map.points[0].present && !field_map.points[0].track_id);
     assert(field_map.track_count==1 && track->id==1 && !track->visible);
     assert(track->observations==1 && track->history_count==1);
     near(track->x,FIELD_START_X_CM);
-    near(track->y,FIELD_START_Y_CM+19.6f);
+    near(track->y,FIELD_START_Y_CM+17.6f);
 
-    observation(tick,0,120,0);
+    observation(tick,0,99,0);
     field_map_update(&o,tick);
     assert(!field_map.points[0].present);
-    observation(tick,0,121,0);
+    observation(tick,0,100,0);
     field_map_update(&o,tick);
     assert(field_map.points[0].present);
-    observation_xy(tick,0,121);
+    observation_xy(tick,0,101);
     field_map_update(&o,tick);
     assert(field_map.points[0].track_id==1 && track->observations==2);
-    puts("PASS: 12 cm inclusive upper-object filter, XY and polar inputs, safety zone and raw frame preserved, existing track position and ID retained");
+    puts("PASS: 10 cm inclusive upper-object admission, XY and polar inputs, safety zone and raw frame preserved, existing track position and ID retained");
 }
 
 int main(void)

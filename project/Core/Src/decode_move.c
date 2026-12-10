@@ -714,7 +714,7 @@ static uint8_t select_nearest(void)
     {
         const uint32_t id = mapped_upper_target((unsigned)best);
         const TargetEntry *active = target_entry(active_target);
-        /* Keep the last mapped identity across the 12 cm map cutoff only
+        /* Keep the last mapped identity across the material map cutoff only
          * while its evidence is fresh and there is no other near green block. */
         if (id || o->objects[best].distance_mm > 120 || !active || active->protected_zone ||
             HAL_GetTick() - active->evidence_tick > GRIP_OBSERVATION_MAX_AGE_MS) {

@@ -84,6 +84,13 @@ static float range_cm(const VisionObject *object)
     return hypotf((float)object->x_mm,(float)object->y_mm)*0.1f;
 }
 
+uint8_t field_map_material_in_range(const VisionObject *object)
+{
+    const float distance=object->position_present?
+        hypotf((float)object->x_mm,(float)object->y_mm)*0.1f:range_cm(object);
+    return distance>=MATERIAL_SECTOR_MIN_CM;
+}
+
 static void predict_tracks(void)
 {
     const float added_variance=FIELD_MOTION_VARIANCE_PER_CM*wheel_travel_cm;
@@ -531,7 +538,7 @@ static void apply_frame(const VisionObservation *o, const FieldPose *pose)
         FieldPoint *p=&field_map.points[i];
         float x,y,c,s,right,forward;
         memset(p,0,sizeof(*p));
-        if (v->kind>=VISION_GREEN && v->kind<=VISION_BLUE && range_cm(v)<=12.0f)
+        if (v->kind>=VISION_GREEN && v->kind<=VISION_BLUE && !field_map_material_in_range(v))
             continue;
         if(v->position_present) {
             right=v->x_mm*0.1f;

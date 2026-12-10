@@ -132,7 +132,7 @@ function checkFirmwareVectors(vectorPath) {
   const stats = read('stats', 6).data;
   assert.equal(stats.count, 48);
   const sectorStats=read('sector-stats',6).data;
-  assert.deepEqual([sectorStats.sector.half_deg,sectorStats.sector.inner_cm,sectorStats.sector.outer_cm],[40,11,150]);
+  assert.deepEqual([sectorStats.sector.half_deg,sectorStats.sector.inner_cm,sectorStats.sector.outer_cm],[40,10,150]);
   assert.equal(sectorStats.sector.points.length,1);
   assert.deepEqual([sectorStats.sector.points[0].kind,sectorStats.sector.points[0].x,sectorStats.sector.points[0].y],[1,285,127]);
   assert(stats.tx > 0 && stats.tx_high_water > 0);

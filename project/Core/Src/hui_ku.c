@@ -15,7 +15,6 @@
 #define HUI_POS_TOL_CM 2.0f
 #define HUI_ANGLE_TOL_DEG 2.0f
 #define HUI_KEY3_POS_TOL_CM 4.0f
-#define HUI_KEY3_MAX_FIX_CM 50.0f
 #define HUI_STOP_CM_S 2.0f
 #define HUI_SETTLE_MS 200U
 #define HUI_APPROACH_KP 5.0f
@@ -295,8 +294,7 @@ static void fix_position(const UpperFrame *zone, const FieldPose *pose, uint32_t
     dx = x - pose->x;
     dy = y - pose->y;
 
-    if (!(x >= 0.0f && x <= 300.0f && y >= 0.0f && y <= 300.0f) ||
-        (run.embedded && hypotf(dx, dy) > HUI_KEY3_MAX_FIX_CM)) {
+    if (!(x >= 0.0f && x <= 300.0f && y >= 0.0f && y <= 300.0f)) {
         observe_miss(REASON_OUTLIER, now, zone->flags, 1);
         return;
     }

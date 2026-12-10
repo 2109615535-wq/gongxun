@@ -629,7 +629,7 @@ static void safety_zone_tests(void)
     move();
     assert(step==40 && servo_angle==SERVO_GREEN_ORANGE_GRIP_DEG && pending_kind==VISION_GREEN);
     task_stop();
-    puts("PASS: protected blocks skipped in search and approach, lower ROI cancels pending grip, blue warning preserved, outside target closes at 113 degrees");
+    puts("PASS: protected blocks skipped in search and approach, lower ROI cancels pending grip, blue warning preserved, outside target closes at 135 degrees");
 }
 
 static void grip_verification_tests(void)
@@ -753,9 +753,9 @@ static void task_target_replay_tests(void)
     print_target_replay(a,"selected_from_fresh_visible_view");
     print_target_replay(b,"B_out_of_view_last_position_retained_for_recheck");
 
-    /* At 12 cm the raw detection still feeds pursuit, while the map point is absent. */
-    tick+=20;field_map_record(tick,0,12,0);
-    cameras(0,0,0,0);replay_green(0,120,0);
+    /* Below the 10 cm map cutoff the raw detection still feeds pursuit, while the map point is absent. */
+    tick+=20;field_map_record(tick,0,14.1f,0);
+    cameras(0,0,0,0);replay_green(0,99,0);
     field_map_process();move();
     assert(!field_map.points[0].present && active_target==1 && step==30);
     tick+=20;cameras(0,0,0,1);move();
