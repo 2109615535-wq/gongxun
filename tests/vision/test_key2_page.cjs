@@ -78,6 +78,45 @@ function chunk(from,to,indexes,boot_id=11,session_id=4){
 const packet=wireBytes=>V.decodeBinary(wireBytes).data;
 const readRows=(runs,run)=>V.key2Jsonl(runs,run).trimEnd().split('\n').map(JSON.parse);
 
+{
+  const runs=new V.Key2Runs();
+  const run=runs.meta({...packet(meta(11,4,5,2,0,100,300,3)),stream_ack:0});
+  const replayUpper=bytes('IHBBBBhhI',[22,132,0,1,1,9,1500,1700,17]);
+  const replayMap=bytes('IBBIhhHBB',[3,0,1,17,1500,1700,54,9,1]);
+  const opaque=Buffer.from([0,255,6]);
+  const items=[[1,records[0]],[24,replayUpper],[250,opaque],[22,replayMap],[7,records[6]]];
+  const payload=Buffer.concat([bytes('IIIIB',[11,4,0,5,items.length]),...items.map(([kind,buf],seq)=>
+    Buffer.concat([bytes('IIBB',[seq,100+seq*50,kind,buf.length]),buf]))]);
+  const decoded=packet(wire(13,310,payload));
+  assert.equal(decoded.record_errors.length,1);
+  runs.chunk(decoded);
+  assert.equal(runs.nextRead(run),5);
+  assert.equal(run.records.get(1).points[0].kind,9);
+  assert.equal(run.records.get(3).points[0].kind,9);
+  assert.equal(runs.summary(run).missing_records,0);
+  assert.equal(runs.summary(run).complete,true);
+  const rows=readRows(runs,run);
+  assert.deepEqual(rows.find(r=>r.type==='RAW_RECORD'),{
+    type:'RAW_RECORD',seq:2,tick:200,wire_kind:250,payload_hex:'00ff06',
+    decode_error:'未知 KEY2 记录类型',relative_ms:100
+  });
+  assert.deepEqual(rows.at(-1).raw_records,[{seq:2,wire_kind:250,reason:'未知 KEY2 记录类型'}]);
+  assert(V.recordedFieldAt(runs.records(run),100,200).missing);
+  const resumed=new V.Key2Runs();
+  resumed.restore([runs.save(run)]);
+  const restored=resumed.meta(run.meta);
+  runs.chunk(decoded);
+  assert.equal(run.sequence_conflicts,0);
+  assert.equal(resumed.nextRead(restored),5);
+  assert.equal(restored.records.get(2).payload_hex,'00ff06');
+  resumed.chunk({boot_id:11,session_id:4,request_start:2,scan_next:3,records:[{seq:2,tick:200,type:'FIX'}]});
+  assert.equal(restored.records.get(2).type,'FIX');
+  assert.equal(restored.sequence_conflicts,0);
+  assert.equal(resumed.summary(restored).raw_records,undefined);
+  console.log('PASS: unknown vision category decodes and a CRC-valid opaque record survives archive and export without blocking later records');
+}
+
+
 function test(){
   const runs=new V.Key2Runs();
   assert.equal(runs.meta(packet(meta(0,0,0,0))),null);

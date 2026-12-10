@@ -141,7 +141,7 @@ if(process.argv.includes('--uart5'))(async()=>{
    window.sectorSnapshot=n=>{
      sectorCount=n;
      emit(6,[...u32(epoch),...u32(rev),...u32(0),trackCount,...Array(34).fill(0),
-       40,20,150,...u32(frame),...u32(tick),...u32(0),1,n,0,...(n?[3,...u16(1450),...u16(1280)]:[])]);
+        40,11,150,...u32(frame),...u32(tick),...u32(0),1,n,0,...(n?[3,...u16(1450),...u16(1280)]:[])]);
    };
    window.onlyHeartbeats=()=>{cameraEnabled=false;};
    window.restart=()=>{

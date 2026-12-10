@@ -48,7 +48,7 @@ typedef struct {
     uint8_t track_count;
 } FieldMap;
 /* Material positions for route planning. Indices have no identity across frames. */
-#define MATERIAL_SECTOR_MIN_CM 20.0f
+#define MATERIAL_SECTOR_MIN_CM 11.0f
 #define MATERIAL_SECTOR_MAX_CM 150.0f
 #define MATERIAL_SECTOR_HALF_DEG 40.0f
 typedef struct {

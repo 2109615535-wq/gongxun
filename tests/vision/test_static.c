@@ -438,8 +438,8 @@ static void control_command_tests(void)
     command(text);assert(step==0);stopped();expect_ack(100,4,0);
     command("C1,102,G,2000,1800,500*0000\n");assert(step==0);stopped();
     strcpy(body,"C1,103,K,3");snprintf(text,sizeof(text),"%s*%04X\n",body,VSP_Crc16((uint8_t*)body,(uint16_t)strlen(body)));
-    command(text);assert(step==FD_INIT && command_status==0 && first_delivery_controls());
-    expect_ack(103,0,FD_INIT);
+    command(text);assert(step==FD_START_CENTER && command_status==0 && first_delivery_controls());
+    expect_ack(103,0,FD_START_CENTER);
     key_press(key4_Pin);assert(step==0 && !first_delivery_controls());stopped();
     pressed_pin=key4_Pin;
     strcpy(body,"C1,104,G,2000,1800,500");snprintf(text,sizeof(text),"%s*%04X\n",body,VSP_Crc16((uint8_t*)body,(uint16_t)strlen(body)));
@@ -1199,7 +1199,7 @@ int main(void)
     const uint8_t *upper, *lower, *item;
     Servo_Init(); assert(Servo_GetAngle()==50 && htim9.compare[0]==1056);
     Servo_SetAngle(120,0); assert(Servo_GetAngle()==120 && htim9.compare[0]==1833);
-    pressed_pin=key3_Pin;Key_Update();Key_Update();assert(step==FD_INIT && first_delivery_controls());
+    pressed_pin=key3_Pin;Key_Update();Key_Update();assert(step==FD_START_CENTER && first_delivery_controls());
     key_press(key4_Pin);assert(step==0 && !first_delivery_controls());
     Servo_SetAngle(50,0); assert(Servo_GetAngle()==50);
     pressed_pin=0;Key_Update();Key_Update();

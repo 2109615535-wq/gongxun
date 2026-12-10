@@ -259,8 +259,8 @@ static void sector_tests(void)
 {
     const float a=40.0f*DEG_RAD;
     unsigned side;
-    assert(in_material_sector(0,20) && in_material_sector(0,150));
-    assert(!in_material_sector(0,19.9f) && !in_material_sector(0,150.1f));
+    assert(in_material_sector(0,11) && in_material_sector(0,150));
+    assert(!in_material_sector(0,10.9f) && !in_material_sector(0,150.1f));
     for (side=0; side<2; ++side) {
         float sign=side?1.0f:-1.0f;
         assert(in_material_sector(sign*150*sinf(a),150*cosf(a)));
@@ -301,7 +301,7 @@ static void sector_tests(void)
     observation_xy(220,0,500);o.count=0;o.status=VISION_OBS_EMPTY;
     field_map_update(&o,220);assert(field_material_map.count==1);
     field_map_record(230,0,0,0);field_map_update(&o,230);assert(field_material_map.count==0);
-    puts("PASS: 40-degree/20..150 cm sector, immediate overwrite, camera offset, exposure pose, valid empty, gap and stale protection");
+    puts("PASS: 40-degree/11..150 cm sector, immediate overwrite, camera offset, exposure pose, valid empty, gap and stale protection");
 }
 
 static void near_object_tests(void)
